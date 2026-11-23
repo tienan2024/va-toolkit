@@ -1,12 +1,14 @@
 """Selector-aware comparison, ordered writes, readback and honest rollback reporting."""
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime
 import math
+import re
 import time
 from camera_model import (CameraError,calculate,settings_from_dict,node_id,fingerprint)
 from camera_sdk import open_camera,NodeUnavailable
 from diagnostic_log import event,snapshot
-from camera_options import model_identity
+from camera_options import model_identity,model_preset,preferred_frame_selector
 
 # Same-device A/B evidence supplied on 2026-11-16: immediate Load loses the
 # pending Save on CL024-91GM; a 3-second interval survives reload. Other models
@@ -171,10 +173,14 @@ def preview_camera(uid,settings,directory=None):
 def inspect_camera(uid,directory=None):
     from camera_snapshot import read_snapshot
     with open_camera(uid,directory) as camera:
-        geometry=camera.geometry();line='area' not in geometry.get('scan_type','').lower()
-        result={'device':camera.device,**geometry,'observed_trigger_state':observe_trigger_state(camera,line=line),
+        geometry=camera.geometry()
+        model=model_preset(camera.device.get('model'))
+        scan=geometry.get('scan_type','').lower()
+        line='line' in scan if 'line' in scan or 'area' in scan else not (model and model['kind']=='area')
+        frame_selector=preferred_frame_selector(camera.device.get('model'),'line' if line else 'area')
+        result={'device':camera.device,**geometry,'observed_trigger_state':observe_trigger_state(camera,frame_selector,line),
                 'snapshot':read_snapshot(camera,geometry),
-                'output_source_choices':read_output_sources(camera),'trigger_io_choices':read_trigger_ios(camera,line)}
+                'output_source_choices':read_output_sources(camera),'trigger_io_choices':read_trigger_ios(camera,line,frame_selector)}
     try:snapshot('camera-inspect',result)
     except OSError:pass
     return result
@@ -186,6 +192,8 @@ def read_output_sources(camera):
     except CameraError:return result
     with selectors(camera) as select:
         for line in lines:
+            if not re.fullmatch(r'Line[0-9]{1,3}',line):
+                continue
             result[line]={}
             try:
                 select.select({'LineSelector':line});mode=camera.read('LineMode','enum')
@@ -195,15 +203,27 @@ def read_output_sources(camera):
                 select.select({'LineSelector':line});cap=camera.read('LineSource','enum')
                 result[line].update(status='readable',choices=cap['choices'],value=cap['value'],writable=cap['writable'])
             except CameraError as exc:result[line].update(status='unavailable',detail=str(exc))
+            for key,field in (('LineStatus','level'),('LineInverter','inverter')):
+                try:
+                    select.select({'LineSelector':line})
+                    result[line][field]=camera.read(key,'bool')
+                except CameraError as exc:
+                    result[line][field]={'detail':str(exc),'unsupported':isinstance(exc,NodeUnavailable) and exc.access==0}
     return result
 
 
-def read_trigger_ios(camera,line):
+def read_camera_io(uid,directory=None):
+    with open_camera(uid,directory,trace=False) as camera:
+        return {'lines':read_output_sources(camera),'read_at':datetime.now().astimezone().isoformat(timespec='seconds')}
+
+
+def read_trigger_ios(camera,line,frame_selector=None):
     result={}
     with selectors(camera) as select:
         try:
-            select.select({'TriggerSelector':'FrameBurstStart' if line else 'FrameStart'})
-            cap=camera.read('TriggerSource','enum');result['frame_line']=[v for v in cap['choices'] if v.startswith('Line') and v[4:].isdigit()]
+            select.select({'TriggerSelector':frame_selector or preferred_frame_selector(camera.device.get('model'),'line' if line else 'area')})
+            cap=camera.read('TriggerSource','enum')
+            result['frame_line']=[v for v in cap['choices'] if (v.startswith('Line') and v[4:].isdigit()) or (not line and v=='Software')]
         except CameraError:pass
         if line:
             try:

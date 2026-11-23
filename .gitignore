@@ -19,6 +19,9 @@ secrets/
 *.key
 *.pfx
 *.p12
+*.jks
+*.keystore
+keystore.properties
 *.sol
 *.mfs
 *.pfs
@@ -28,3 +31,10 @@ local-settings*.json
 diagnostics/
 debug-bundles/
 *.log
+annotation_bridge/windows/AnnotationHost.exe
+annotation_bridge/windows/PenReceiver.exe
+annotation_bridge/Check-Receiver.ps1
+annotation_bridge/Connect-USB.cmd
+annotation_bridge/Connect-USB.ps1
+annotation_bridge/android/.gradle/
+annotation_bridge/android/local.properties

@@ -12,19 +12,34 @@ from test_camera import FakeCamera
 
 
 class PresetAndSourceTests(unittest.TestCase):
+    def test_cs050_imaging_preset_keeps_roi_height(self):
+        from camera_model import reference_settings
+        model='MV-CS050-60GC V5'
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'presets.json'
+            settings=replace(reference_settings(),camera_model_id=model,kind='area',sensor_width=2448,
+                             sensor_height=2048,height_override=1500,output0_enabled=False,output4_enabled=False)
+            store=CameraPresetStore(path)
+            store.save('imaging',0,settings,model)
+            self.assertEqual(CameraPresetStore(path).values('imaging',0,model)['height_override'],1500)
+
     def test_reference_slots_are_independent_and_saved_per_page(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'presets.json';store=CameraPresetStore(path)
             model='MV-CL024-91GC';self.assertFalse(path.exists())
             for preset in PRESETS.values():
                 pages=defaults(preset['model']);self.assertEqual(set(pages),set(PAGE_KEYS))
-                for slots in pages.values():
-                    self.assertEqual(slots[0]['values'],slots[1]['values']);self.assertEqual(len(slots),2)
+                for page,slots in pages.items():
+                    self.assertEqual(len(slots),2)
+                    if preset['model'] not in ('MV-CS050-60GM','MV-CS050-60GC') or page not in ('trigger','io','imaging'):
+                        self.assertEqual(slots[0]['values'],slots[1]['values'])
                 self.assertEqual(pages['material'][0]['values']['sensor_width'],preset['sensor_width'])
-                if preset['model']!='MV-CL042-91GM':
+                if preset['model']!='MV-CL042-91GM' and not preset.get('field_reference'):
                     image=pages['imaging'][0]['values']
                     self.assertEqual((image['width_override'],image['offset_x'],image['gain'],image['preamp_gain']),(0,0,0,''))
-                    self.assertEqual(image['pixel_format'],'' if preset['color'] else 'Mono8')
+                    self.assertEqual(image['pixel_format'],'' if preset['color'] or preset['model']=='MV-CL024-91GM' else 'Mono8')
+                    if preset['model']=='MV-CL024-91GM':
+                        self.assertEqual(pages['io'][0]['values']['line_inverters'],{'Line0':True,'Line4':True})
             s=replace(workflow_settings(),frame_line='Line2',line_source='Software',gain=7)
             store.save('trigger',1,s,model);store.rename('trigger',1,model,'高速工位');loaded=CameraPresetStore(path)
             self.assertEqual(loaded.values('trigger',1,model)['line_source'],'Software')
@@ -88,6 +103,7 @@ class PresetDesktopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             w=ToolboxWindow();w.show();w.select_page(3);p=w.camera;p.preset_store=CameraPresetStore(Path(folder)/'p.json')
             try:
+                p.load_settings(workflow_settings())
                 self.assertEqual(len(p.page_preset_controls),6)
                 p.controls['gain'].setValue(6);p.controls['cycle_travel_mm'].setValue(450)
                 p.controls['frame_line'].setCurrentIndex(p.controls['frame_line'].findData('Line2'));p.recalculate()

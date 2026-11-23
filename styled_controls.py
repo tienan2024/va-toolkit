@@ -4,7 +4,7 @@ from PySide6.QtCore import QObject,QEvent,QTimer
 from shiboken6 import isValid
 from PySide6.QtWidgets import (QApplication,QWidget,QComboBox,QAbstractSpinBox,
     QSpinBox,QDoubleSpinBox,QLineEdit,QAbstractItemView,QListView,QStyleFactory)
-from theme import SHARED_POPUP
+from theme import POPUP_STYLES, widget_theme
 
 _fusion=None
 _types=(QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit)
@@ -64,7 +64,6 @@ def style_control(widget):
             view=widget.view()
             if view.metaObject().className()=='QComboBoxListView' and view.itemDelegate().metaObject().className() in ('QComboBoxDelegate','QComboMenuDelegate'):
                 view=QListView();view.setProperty('vtDefaultPopup',True);widget.setView(view)
-            view.setStyleSheet(SHARED_POPUP)
             # QComboBox's popup height sums item heights, not QListView spacing.
             if isinstance(view,QListView):view.setSpacing(0)
             if not hasattr(view,'_vt_popup_layout'):
@@ -72,6 +71,11 @@ def style_control(widget):
             view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
             popup=view.window();popup.setObjectName('ToolboxPopup')
             popup.setStyleSheet('QWidget#ToolboxPopup { background:#ffffff; color:#263548; border:0; }')
+    if isinstance(widget,QComboBox):
+        key = widget_theme(widget)
+        if widget.view().property('vtPopupTheme') != key:
+            widget.view().setProperty('vtPopupTheme', key)
+            widget.view().setStyleSheet(POPUP_STYLES[key])
     compact=not widget.property('vtRegularHeight') and (_inside(widget,QAbstractItemView) or widget.maximumWidth()<=140)
     if isinstance(widget,QAbstractSpinBox):
         no_buttons=widget.buttonSymbols()==QAbstractSpinBox.ButtonSymbols.NoButtons
@@ -94,7 +98,15 @@ class SharedControls(QObject):
         for widget in root.findChildren(QWidget):style_control(widget)
 
     def eventFilter(self,obj,event):
-        if not self.active and event.type() in (QEvent.Type.Show,QEvent.Type.ParentChange):
+        event_type = event.type()
+        if event_type == QEvent.Type.Wheel and isinstance(obj, QComboBox):
+            root = self.root()
+            if root is not None and root.isAncestorOf(obj):
+                # Skip the combo's wheel handler while allowing the enclosing
+                # scroll area to receive the ignored event.
+                event.ignore()
+                return True
+        if not self.active and event_type in (QEvent.Type.Show,QEvent.Type.ParentChange):
             root=self.root()
             if root is not None and isinstance(obj,_types) and root.isAncestorOf(obj):
                 if obj not in self.pending:

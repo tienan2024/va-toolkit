@@ -1,9 +1,11 @@
 """Physical calculation and typed, selector-aware camera plans; no SDK dependency."""
-from dataclasses import dataclass,asdict,fields,replace
+from dataclasses import dataclass,asdict,field,fields,replace
 import hashlib
 import json
 import math
+from pathlib import Path
 import re
+from camera_options import model_preset,preferred_frame_selector
 
 SCHEMA='vt-camera-config/2'
 
@@ -63,8 +65,10 @@ class CameraSettings:
     require_square:bool=False
     square_tolerance_percent:float=2
     frame_selector:str='FrameBurstStart'
+    frame_trigger_enabled:bool=True
     frame_line:str='Line3'
     frame_edge:str='RisingEdge'
+    frame_delay_us:float=-1
     encoder_line:str='Line1'
     encoder_source_b:str='NA'
     encoder_output_mode:str='AnyDirection'
@@ -85,6 +89,9 @@ class CameraSettings:
     output_mode:str='Strobe'
     strobe_enable:bool=True
     strobe_duration_us:int=25000
+    strobe_delay_us:int=-1
+    strobe_pre_delay_us:int=-1
+    line_inverters:dict[str,bool]=field(default_factory=dict)
     exposure_us:float=19
     gain:float=2.9079
     digital_shift:int=-1
@@ -98,7 +105,13 @@ class CameraSettings:
     def validate(self):
         for field in fields(self):
             value=getattr(self,field.name)
-            if field.type is bool:
+            if field.name == 'line_inverters':
+                if not isinstance(value,dict) or len(value)>128 or any(
+                    not isinstance(line,str) or not re.fullmatch(r'Line[0-9]{1,3}',line) or type(inverted) is not bool
+                    for line,inverted in value.items()
+                ):
+                    raise CameraError('线路反转设置必须以 Line 编号对应布尔值。')
+            elif field.type is bool:
                 if type(value) is not bool:raise CameraError(field.name+' 必须为布尔值。')
             elif field.type is int:
                 if type(value) is not int or abs(value)>2_147_483_647:raise CameraError(field.name+' 必须为32位整数。')
@@ -136,12 +149,15 @@ class CameraSettings:
         for name in ('width_override','height_override','offset_x','offset_y','a_debounce_ns','z_debounce_ns','strobe_duration_us','line_rate_override','gain','image_horizontal_margin_mm','image_vertical_margin_mm','focal_length_mm','pixel_pitch_um'):
             if getattr(self,name)<0:raise CameraError(name+' 不能为负数。')
         if self.digital_shift < -1 or self.black_level < -1:raise CameraError('未设置增益/黑电平用-1，设置值不能为负。')
+        if min(self.frame_delay_us,self.strobe_delay_us,self.strobe_pre_delay_us)<-1 or -1<self.frame_delay_us<0:
+            raise CameraError('触发和频闪延时须为非负数，使用 -1 时保持现状。')
         if self.frame_selector not in ('FrameStart','FrameBurstStart') or self.frame_edge not in ('RisingEdge','FallingEdge') or self.line_edge not in ('RisingEdge','FallingEdge'):raise CameraError('触发选择器或边沿无效。')
         if self.converter_alignment not in ('','RisingEdge','FallingEdge'):raise CameraError('分频器信号对准沿无效。')
         if not self.encoder_output_mode or not self.encoder_counter_mode or not self.converter_input_source:raise CameraError('编码器模式及分频器输入源不能为空。')
         if self.encoder_source_b!='NA' and not re.fullmatch(r'Line\d{1,2}',self.encoder_source_b):raise CameraError('编码器B相须为有效Line或NA。')
         if not self.line_source or len(self.line_source)>128:raise CameraError('行触发源不能为空或过长。')
-        used=[self.frame_line]+(line_inputs(self) if self.kind=='line' else [])
+        used=[self.frame_line] if self.kind=='line' or (self.frame_trigger_enabled and self.frame_line!='Software') else []
+        if self.kind=='line':used.extend(line_inputs(self))
         if self.output0_enabled:used.append(self.output0_line)
         if self.output4_enabled:used.append(self.output4_line)
         if any(not re.fullmatch(r'Line\d{1,2}',line) for line in used) or len(used)!=len(set(used)):raise CameraError('帧、编码器和输出IO须使用不同的有效Line。')
@@ -169,6 +185,11 @@ def workflow_settings():
         framing_source='material',horizontal_margin_percent=10,vertical_margin_percent=2,target_width_mm=200,target_length_mm=400,
         frequency_strategy='cycle',auto_frequency=True,line_y_source='square',height_rounding=100,
         cycle_idle_lines=100,ppr=1000,edge_factor=1,encoder_revs=1,pixel_format='',gain=0,products_per_minute=300,frequency_tolerance_percent=15)
+
+
+def reference_settings():
+    path = Path(__file__).with_name('assets') / 'camera-reference-cl024-91gm.json'
+    return settings_from_dict(json.loads(path.read_text(encoding='utf-8-sig')))
 
 
 def settings_from_dict(value):
@@ -215,13 +236,19 @@ def _target_fov(s):
 def _material_pitch(s):
     width,height=_target_fov(s)
     pitch=width/s.sensor_width
-    if s.kind=='area' and s.vertical_margin_percent>=0:
+    if s.kind=='area':
         pitch=max(pitch,height/s.sensor_height)
     return pitch
 
 
 def calculate(settings,limits=None):
     s=settings.validate();warnings=[];blocking=[]
+    area=s.kind=='area'
+    area_by_distance=area and s.framing_source=='distance'
+    frame_enabled=not area or s.frame_trigger_enabled
+    software_frame=area and s.frame_line=='Software'
+    model=model_preset(s.camera_model_id) or {}
+    cs050=area and model.get('reference_fps') is not None
     dx=s.fov_width_mm/s.sensor_width if s.precision_source=='fov' else s.x_mm_per_px
     if s.precision_source=='optics':
         dx=s.x_mm_per_px if s.optics_direction=='precision_to_wd' else s.pixel_pitch_um/1000*s.working_distance_mm/s.focal_length_mm
@@ -237,6 +264,7 @@ def calculate(settings,limits=None):
         dx=s.pixel_pitch_um/1000*object_distance/s.focal_length_mm
     fov_x=dx*s.sensor_width
     if s.framing_source=='distance':target_fov_w=fov_x
+    if area_by_distance:target_fov_h=dx*s.sensor_height
     cycle=s.kind=='line' and s.frequency_strategy=='cycle'
     converter=s.line_source=='FrequencyConverter'
     if s.kind=='line' and converter and s.converter_input_source=='NA':blocking.append('分频器输入源为NA，不能生成有效行触发。')
@@ -285,26 +313,32 @@ def calculate(settings,limits=None):
     material_w=math.ceil(s.target_width_mm/dx-1e-10)
     target_mode=s.framing_source!='legacy' and s.vertical_margin_percent>=0
     margin_h=math.ceil((target_fov_h-s.target_length_mm)/dy-1e-10)
-    needed_w=s.sensor_width if s.framing_source!='legacy' else math.ceil(target_fov_w/dx-1e-10)
-    needed_h=math.ceil(target_fov_h/dy-1e-10) if target_mode else product_h+margin_h
-    width=s.width_override or needed_w;height=s.height_override or needed_h
+    physical_width=s.target_width_mm if area_by_distance else target_fov_w
+    needed_w=math.ceil(physical_width/dx-1e-10) if area or s.framing_source=='legacy' else s.sensor_width
+    needed_h=product_h if area_by_distance else (math.ceil(target_fov_h/dy-1e-10) if target_mode else product_h+margin_h)
+    full_area=area and s.framing_source!='legacy'
+    width=s.width_override or (s.sensor_width if full_area else needed_w)
+    height=s.height_override or (s.sensor_height if full_area else needed_h)
     if cycle and not s.height_override:height=math.ceil(needed_h/s.height_rounding)*s.height_rounding
     limits=limits or {}
     def align(value,key,up=True):
         cap=limits.get(key,{});minimum=cap.get('min',0);step=max(1,cap.get('inc',1))
         return int(minimum+(math.ceil if up else math.floor)((value-minimum)/step)*step)
-    if not s.width_override:width=align(width,'Width')
-    if not s.height_override:height=align(height,'Height')
+    if not s.width_override:width=align(width,'Width',not full_area)
+    if not s.height_override:height=align(height,'Height',not full_area)
     if cycle and lines is not None:
         if math.floor(lines+1e-8)-height<s.cycle_idle_lines:
             blocking.append('按实际采样计算的周期行触发数不足以容纳图高和预留空档，请调整留白、图高取整、空档或工位周期；不要直接增大倍频。')
     if s.framing_source!='legacy' and fov_x<s.target_width_mm-1e-8:blocking.append('当前工作距离对应视野小于材料宽度。')
     offset_x=(s.sensor_width-width)//2 if s.centered_x else s.offset_x
     if s.centered_x:offset_x=align(offset_x,'OffsetX',False)
-    if width<needed_w or height<needed_h:blocking.append('手动ROI不足以覆盖所需检测范围。')
+    if area and (needed_w>s.sensor_width or needed_h>s.sensor_height):
+        blocking.append(f'当前全幅视野 {fov_x:.1f} × {dy*s.sensor_height:.1f} mm 不足以覆盖检测范围。')
+    elif width<needed_w or height<needed_h:
+        blocking.append('当前取图 ROI 不足以覆盖所需检测范围。')
     if width>s.sensor_width or offset_x<0 or offset_x+width>s.sensor_width:blocking.append('X方向视野或ROI不足，需调整镜头/实测精度/检测宽度。')
-    if s.kind=='area' and (height+s.offset_y>s.sensor_height):blocking.append('面阵Y方向视野不足或ROI越界。')
-    if margin_h:warnings.append('纵向留白表示整帧预留背景；前后分配由下位机帧相位和实际图像确认，不自动控制下位机。')
+    if area and (height+s.offset_y>s.sensor_height):blocking.append('面阵Y方向视野不足或ROI越界。')
+    if margin_h and not area:warnings.append('纵向留白表示整帧预留背景；前后分配由下位机帧相位和实际图像确认，不自动控制下位机。')
     aspect=100*(dy/dx-1)
     if abs(aspect)>s.square_tolerance_percent:
         text='X/Y精度差异 '+format(aspect,'.2f')+'%，编码器链不会自动反推修改。'
@@ -322,11 +356,25 @@ def calculate(settings,limits=None):
         if s.exposure_us>1_000_000/required:blocking.append('曝光时间超过预计外部行触发间隔；请按最高实际行频核对。')
     elif s.kind=='area':
         if s.exposure_us>60_000_000/s.products_per_minute:blocking.append('曝光时间超过产品帧周期。')
+        if cs050:
+            selector=preferred_frame_selector(s.camera_model_id,'area')
+            allowed_sources=(*model['frame_inputs'],'Software') if model.get('software_frame_trigger') else model['frame_inputs']
+            if model.get('field_reference') and not model['color'] and s.pixel_format and not s.pixel_format.startswith('Mono'):
+                blocking.append(f"{model['model']} 使用黑白像素格式，请选择 Mono8 等 Mono 格式。")
+            if s.frame_selector!=selector or (frame_enabled and s.frame_line not in allowed_sources):
+                blocking.append(f"CS050 帧触发请选择 {selector}，支持的信号源为 {' / '.join(allowed_sources)}。")
+            if any(enabled and line not in model['output_lines'] for enabled,line in
+                   ((s.output0_enabled,s.output0_line),(s.output4_enabled,s.output4_line))):
+                blocking.append('CS050 输出线路请选择 Line1 或 Line2。')
+            if any(line not in (*model['frame_inputs'],*model['output_lines']) for line in s.line_inverters):
+                blocking.append('CS050 线路反转请选择 Line0、Line1 或 Line2。')
+            if s.products_per_minute/60>model['reference_fps']:
+                warnings.append(f"所需帧率超过 {model['model']} 的全幅 8 位参考值 {model['reference_fps']:.1f} fps，请按实际 ROI、像素格式和带宽核对。")
     blur=required*dy*s.exposure_us/1_000_000 if required is not None else None
     if cycle:blur=required*s.cycle_travel_mm/lines*s.exposure_us/1_000_000 if cycle_calibrated else None
     entries=[node('OffsetX','int',offset_x),node('Width','int',width),node('Height','int',height)]
     entries.extend([node('AcquisitionMode','enum','Continuous'),node('ExposureMode','enum','Timed',{'TriggerSelector':'LineStart'} if s.kind=='line' else {})])
-    if s.frame_selector=='FrameBurstStart':entries.append(node('AcquisitionBurstFrameCount','int',1,{'TriggerSelector':s.frame_selector}))
+    if frame_enabled and s.frame_selector=='FrameBurstStart':entries.append(node('AcquisitionBurstFrameCount','int',1,{'TriggerSelector':s.frame_selector}))
     if s.kind=='area':entries.append(node('OffsetY','int',s.offset_y))
     if s.pixel_format:entries.append(node('PixelFormat','enum',s.pixel_format))
     for key in ('ExposureAuto','GainAuto'):
@@ -338,11 +386,21 @@ def calculate(settings,limits=None):
     if s.black_level>=0:entries.extend([node('BlackLevelEnable','bool',True),node('BlackLevel','float',s.black_level)])
     if s.device_name:entries.append(node('DeviceUserID','string',s.device_name))
     frame={'TriggerSelector':s.frame_selector}
-    entries.extend([node('TriggerSource','enum',s.frame_line,frame),node('TriggerActivation','enum',s.frame_edge,frame),node('TriggerMode','enum','On',frame)])
-    for line,debounce in [(s.frame_line,s.z_debounce_ns)]+([(v,s.a_debounce_ns) for v in line_inputs(s)] if s.kind=='line' else []):
-        context={'LineSelector':line};entries.append(node('LineMode','enum','Input',context))
-        if s.input_format:entries.append(node('LineFormat','enum',s.input_format,context))
-        entries.append(node('LineDebouncerTimeNs','int',debounce,context))
+    if frame_enabled:
+        entries.append(node('TriggerSource','enum',s.frame_line,frame))
+        if not software_frame:entries.append(node('TriggerActivation','enum',s.frame_edge,frame))
+        if area and s.frame_delay_us>=0:entries.append(node('TriggerDelay','float',s.frame_delay_us,frame))
+    entries.append(node('TriggerMode','enum','On' if frame_enabled else 'Off',frame))
+    input_lines=[(s.frame_line,s.z_debounce_ns)] if frame_enabled and not software_frame else []
+    if not area:input_lines.extend((line,s.a_debounce_ns) for line in line_inputs(s))
+    for line,debounce in input_lines:
+        context={'LineSelector':line};entry=node('LineMode','enum','Input',context)
+        if cs050 and line=='Line0':
+            entry['optional']=True
+        entries.append(entry)
+        if not cs050:
+            if s.input_format:entries.append(node('LineFormat','enum',s.input_format,context))
+            entries.append(node('LineDebouncerTimeNs','int',debounce,context))
     if s.kind=='line':
         tdi=node('TDIMode','enum','Line_1');tdi['optional']=True;entries.append(tdi)
         if uses_encoder(s):entries.extend([node('EncoderSourceA','enum',s.encoder_line),node('EncoderSourceB','enum',s.encoder_source_b),
@@ -356,13 +414,28 @@ def calculate(settings,limits=None):
         entries.extend([node('TriggerSource','enum',s.line_source,context),node('TriggerActivation','enum',s.line_edge,context),node('TriggerMode','enum','On',context)])
     for enabled,line,source in ((s.output0_enabled,s.output0_line,s.output0_source),(s.output4_enabled,s.output4_line,s.output4_source)):
         if enabled:
-            context={'LineSelector':line};entries.extend([node('LineMode','enum',s.output_mode,context),node('LineSource','enum',source,context)])
-            if s.strobe_enable:entries.append(node('StrobeEnable','bool',True,context))
-            if line==s.output4_line and s.output4_enabled:entries.append(node('StrobeLineDuration','int',s.strobe_duration_us,context))
+            context={'LineSelector':line}
+            area_strobe=model.get('strobe_outputs') and area
+            mode=node('LineMode','enum','Output' if cs050 and not area_strobe else s.output_mode,context)
+            if cs050 and line=='Line1':
+                mode['optional']=True
+            entries.extend([mode,node('LineSource','enum',source,context)])
+            if area_strobe and s.output_mode=='Strobe':
+                entries.append(node('StrobeEnable','bool',s.strobe_enable,context))
+                if s.strobe_enable:
+                    entries.append(node('StrobeLineDuration','int',s.strobe_duration_us,context))
+                    for key,value in (('StrobeLineDelay',s.strobe_delay_us),('StrobeLinePreDelay',s.strobe_pre_delay_us)):
+                        if value>=0:entries.append(node(key,'int',value,context))
+            elif not cs050:
+                if s.strobe_enable:entries.append(node('StrobeEnable','bool',True,context))
+                if line==s.output4_line and s.output4_enabled:entries.append(node('StrobeLineDuration','int',s.strobe_duration_us,context))
+    for line,inverted in sorted(s.line_inverters.items()):
+        entries.append(node('LineInverter','bool',inverted,{'LineSelector':line}))
     if len({node_id(n) for n in entries})!=len(entries):raise CameraError('配置产生了重复或冲突节点。')
     return {'schema':'vt-camera-plan/1','settings':config_dict(s),'metrics':{
         'x_mm_per_px':dx,'y_mm_per_px':dy,'fov_width_mm':fov_x,'xy_difference_percent':aspect,
         'target_fov_width_mm':target_fov_w,'target_fov_height_mm':target_fov_h,
+        'sensor_fov_height_mm':s.sensor_height*dy if area else None,
         'coverage_width_mm':width*dx,'coverage_height_mm':height*dy,
         'working_distance_mm':dx*s.focal_length_mm/(s.pixel_pitch_um/1000)+(s.focal_length_mm-s.principal_plane_offset_mm if s.optics_method=='thin_lens' else 0) if s.precision_source=='optics' or s.framing_source!='legacy' else s.working_distance_mm,
         'sensor_active_width_mm':s.sensor_width*s.pixel_pitch_um/1000,
@@ -381,6 +454,7 @@ def calculate(settings,limits=None):
         'actual_y_mm_per_px':s.cycle_travel_mm/lines if cycle_calibrated else None,
         'actual_product_height_lines':math.ceil(s.target_length_mm*lines/s.cycle_travel_mm-1e-10) if cycle_calibrated else None,
         'horizontal_margin_percent_actual':100*(fov_x/s.target_width_mm-1),
+        'vertical_margin_percent_actual':100*(s.sensor_height*dy/s.target_length_mm-1) if area else None,
         'effective_counts_per_product':counts,
         'line_triggers_per_cycle':lines,'lines_per_product':lines,'required_line_rate_hz':required,'recommended_line_rate_hz':recommended,
         'product_height_lines':product_h,'vertical_margin_lines':margin_h,'background_height_lines':max(0,height-product_h),
@@ -392,10 +466,32 @@ def calculate(settings,limits=None):
         'nodes':entries,'warnings':warnings,'blocking':blocking}
 
 
+def _import_area_strobe(settings,line_nodes,outputs):
+    active=[]
+    for prefix,line in zip(('output0','output4'),outputs):
+        values=line_nodes.get(line,{})
+        if 'LineMode' not in values:continue
+        enabled=values['LineMode'] in ('Strobe','Output')
+        setattr(settings,prefix+'_line',line)
+        setattr(settings,prefix+'_enabled',enabled)
+        if enabled:
+            if 'LineSource' in values:setattr(settings,prefix+'_source',values['LineSource'])
+            active.append(values)
+    for key,field,convert in (
+        ('LineMode','output_mode',str),('StrobeEnable','strobe_enable',lambda value:bool(int(value))),
+        ('StrobeLineDuration','strobe_duration_us',int),('StrobeLineDelay','strobe_delay_us',int),
+        ('StrobeLinePreDelay','strobe_pre_delay_us',int),
+    ):
+        recorded={convert(values[key]) for values in active if key in values}
+        if len(recorded)>1:raise CameraError(f'MFS 两路输出的 {key} 不同，当前面阵表单使用共同设置。')
+        if recorded:setattr(settings,field,recorded.pop())
+
+
 def import_mfs_text(text,current=None):
     """Read ordered GenApi persistence rows, never execute or load them into a camera."""
     if len(text)>1_000_000:raise CameraError('MFS文件超过1MB。')
-    settings=CameraSettings(**asdict(current or CameraSettings()));selectors={};values={}
+    settings=CameraSettings(**asdict(current or CameraSettings()));selectors={};values={};line_nodes={}
+    profile=model_preset(settings.camera_model_id) or {}
     for raw in text.splitlines():
         line=raw.strip()
         if not line or line.startswith('#'):continue
@@ -421,13 +517,25 @@ def import_mfs_text(text,current=None):
         if 'ReverseX' in plain:settings.reverse_x=plain['ReverseX'].lower() in ('1','true')
         for (context,key),value in values.items():
             context=dict(context);trigger=context.get('TriggerSelector')
-            if trigger in ('FrameStart','FrameBurstStart'):
+            if key=='LineInverter' and 'LineSelector' in context:
+                token=value.lower()
+                if token not in ('0','1','false','true'):raise ValueError('Invalid LineInverter')
+                settings.line_inverters[context['LineSelector']]=token in ('1','true')
+            if profile.get('strobe_outputs') and 'LineSelector' in context and key.startswith(('Line','Strobe')):
+                line_nodes.setdefault(context['LineSelector'],{})[key]=value
+            if key in ('TriggerSource','TriggerActivation','TriggerMode','TriggerDelay') and trigger in ('FrameStart','FrameBurstStart'):
                 settings.frame_selector=trigger
                 if key=='TriggerSource':settings.frame_line=value
                 elif key=='TriggerActivation':settings.frame_edge=value
+                elif key=='TriggerMode' and settings.kind=='area' and value in ('On','Off'):
+                    settings.frame_trigger_enabled=value=='On'
+                elif key=='TriggerDelay' and profile.get('software_frame_trigger'):settings.frame_delay_us=float(value)
             elif trigger=='LineStart':
                 if key=='TriggerActivation':settings.line_edge=value
                 elif key=='TriggerSource':settings.line_source=value
         if 'EncoderSourceA' in plain:settings.encoder_line=plain['EncoderSourceA']
+        if profile.get('strobe_outputs'):
+            _import_area_strobe(settings,line_nodes,profile['output_lines'])
+            if plain.get('BlackLevelEnable')=='1' and 'BlackLevel' in plain:settings.black_level=float(plain['BlackLevel'])
     except ValueError as exc:raise CameraError('MFS中的数值格式无效。') from exc
     return settings.validate(),len(values)

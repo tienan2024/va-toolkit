@@ -1,11 +1,2 @@
-* text=auto
-*.py text eol=lf
-*.md text eol=lf
-*.json text eol=lf
-*.svg text eol=lf
-*.ps1 text eol=crlf
-*.cmd text eol=crlf
-*.exe binary
-*.ico binary
-*.png binary
-*.bmp binary
+# The upstream license notice is part of the verified Platform Tools payload.
+annotation_bridge/platform-tools/NOTICE.txt -text -diff

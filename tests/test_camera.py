@@ -27,7 +27,7 @@ class FakeCamera:
     def _set_plain(self,key,value):self.values[node_id({'key':key,'selectors':{}})]=value
     def ident(self,key):
         if key in ('TriggerMode','TriggerSource','TriggerActivation','TriggerDelay','TriggerCacheEnable') or key in self.contextual:context={'TriggerSelector':self.selectors['TriggerSelector']}
-        elif key in ('LineMode','LineFormat','LineSource','LineDebouncerTimeNs','StrobeEnable','StrobeLineDuration'):context={'LineSelector':self.selectors['LineSelector']}
+        elif key in ('LineMode','LineFormat','LineSource','LineDebouncerTimeNs','StrobeEnable','StrobeLineDuration','StrobeLineDelay','StrobeLinePreDelay','LineStatus','LineInverter'):context={'LineSelector':self.selectors['LineSelector']}
         else:context={}
         return node_id({'key':key,'selectors':context})
     def read(self,key,kind):

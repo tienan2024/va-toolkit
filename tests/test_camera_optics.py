@@ -23,14 +23,13 @@ class OpticalModelsTests(unittest.TestCase):
         for key in ('camera_model_id','optics_method','principal_plane_offset_mm'):config.pop(key)
         self.assertEqual(settings_from_dict(config).optics_method,'quick')
 
-    def test_six_native_sensor_profiles_and_color_identity(self):
-        self.assertEqual(len(PRESETS),6)
-        self.assertEqual(len({p['model'] for p in PRESETS.values()}),6)
-        self.assertEqual([p['sensor_width'] for p in PRESETS.values()],[2048,2048,4096,4096,2448,2448])
+    def test_native_sensor_profiles_and_color_identity(self):
+        self.assertEqual(len({p['model'] for p in PRESETS.values()}),len(PRESETS))
+        self.assertEqual([p['sensor_width'] for p in PRESETS.values()],[2048,2048,4096,4096,2448,2448,2448,2448])
         self.assertEqual(PRESETS['line2k']['pixel_pitch_um'],7)
         self.assertEqual(PRESETS['line2k_color']['sensor_height'],3)
         self.assertEqual(PRESETS['area5mp_color']['pixel_pitch_um'],3.45)
-        self.assertEqual([p['focal_length_mm'] for p in PRESETS.values()],[12,12,25,25,6,6])
+        self.assertEqual([p['focal_length_mm'] for p in PRESETS.values()],[12,12,25,25,6,6,6,6])
 
     def test_auto_frequency_exact_solution_and_actual_sampling_error(self):
         caps={key:{'min':1,'max':8,'inc':1} for key in ('PreDivider','Multiplier','PostDivider')}

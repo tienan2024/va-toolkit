@@ -1,6 +1,7 @@
 """Editable template ports and read-only SOL port reference, without VM runtime."""
 from pathlib import Path
 from PySide6.QtCore import Qt,QThread,Signal
+from PySide6.QtGui import QColor,QFont
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QComboBox,QGroupBox,QTableWidgetItem,QScrollArea,QInputDialog,QLineEdit,
     QFileDialog,QHeaderView,QAbstractItemView,QSplitter)
@@ -30,6 +31,7 @@ class VariablesPanel(QWidget):
     edited=Signal(str,str,str)
     apply_requested=Signal(object)
     write_requested=Signal(object)
+    target_changed=Signal(object)
 
     def __init__(self,factory,parent=None,external_sol=False):
         super().__init__(parent);self.job=None;self.metadata=None;self.rows=[];self.template_rows=[];self._loading=False
@@ -68,7 +70,7 @@ class VariablesPanel(QWidget):
             self.groups[direction]=group;self.tables[direction]=table
         groups.setSizes([320,200]);groups.setStretchFactor(0,3);groups.setStretchFactor(1,2);layout.addWidget(groups,1)
         self.open_button.clicked.connect(self.open_sol);self.source.currentIndexChanged.connect(self.show_source)
-        self.flow.currentIndexChanged.connect(self.select_flow);self.module.currentIndexChanged.connect(self.show_source)
+        self.flow.currentIndexChanged.connect(self.select_flow);self.module.currentIndexChanged.connect(self.module_changed)
         self.apply_button.clicked.connect(lambda:self.apply_requested.emit(self.selected_module()))
         self.write_button.clicked.connect(lambda:self.write_requested.emit(self.selected_module()))
         self.set_controls(True)
@@ -116,26 +118,54 @@ class VariablesPanel(QWidget):
         ident=self.module.currentData()
         return next((s for s in (self.metadata or {}).get('scripts',[]) if s['id']==ident),None)
 
-    def select_flow(self,*args):
+    def module_changed(self,*args):
+        self.show_source()
+        self.target_changed.emit(self.selected_module())
+
+    def select_flow(self,*args,module_id=None):
         self.module.blockSignals(True);self.module.clear()
         for script in (self.metadata or {}).get('scripts',[]):
             if script['flow_id']==self.flow.currentData():self.module.addItem(script['name']+' · ID '+script['id'],script['id'])
-        self.module.blockSignals(False);self.show_source()
+        if module_id is not None:
+            self.module.setCurrentIndex(self.module.findData(module_id))
+        self.module.blockSignals(False);self.module_changed()
 
-    def set_metadata(self,data):
-        if self._password_path(data['path'])!=self._session_path:self.clear_session_password()
+    def set_metadata(self,data,target_id=None):
+        if self.solution_key(data['path'])!=self._session_path:self.clear_session_password()
         self.path=data['path']
         self.path_display.setText(data['path']);self.path_display.setToolTip(data['path'])
         self.metadata=data;self.flow.blockSignals(True);self.flow.clear();seen=set()
         for script in data['scripts']:
             if script['flow_id'] not in seen:self.flow.addItem(script['flow'],script['flow_id']);seen.add(script['flow_id'])
+        target=next((script for script in data['scripts'] if script['id']==target_id),None)
+        if target:
+            self.flow.setCurrentIndex(self.flow.findData(target['flow_id']))
         self.flow.blockSignals(False)
         self.source.blockSignals(True)
         if self.source.count()==1:self.source.addItem('SOL：'+Path(data['path']).name)
         else:self.source.setItemText(1,'SOL：'+Path(data['path']).name)
-        self.source.setCurrentIndex(1);self.source.blockSignals(False);self.select_flow()
+        self.source.setCurrentIndex(1);self.source.blockSignals(False);self.select_flow(module_id=target_id if target else None)
         self.status.setText('已读取 '+str(len(data['scripts']))+' 个脚本模块；未运行或保存原 SOL。')
         self.set_controls(not self.is_busy())
+
+    def mark_staged(self, targets):
+        scripts=(self.metadata or {}).get('scripts',[])
+        flow_names={script['flow_id']:script['flow'] for script in scripts}
+        module_names={script['id']:script['name']+' · ID '+script['id'] for script in scripts}
+        flows={flow for flow, _ in targets}
+        selected_flow=self.flow.currentData()
+        for combo, names, staged in ((self.flow,flow_names,flows),
+                                     (self.module,module_names,{module for flow,module in targets if flow==selected_flow})):
+            for i in range(combo.count()):
+                key=combo.itemData(i)
+                ready=key in staged
+                combo.setItemText(i, ('✓ 已暂存 · ' if ready else '') + names[key])
+                combo.setItemData(i,QColor('#23744e') if ready else None,Qt.ItemDataRole.ForegroundRole)
+                font=QFont(combo.font());font.setBold(ready)
+                combo.setItemData(i,font if ready else None,Qt.ItemDataRole.FontRole)
+            ready=combo.currentData() in staged
+            combo.setProperty('vtStaged',ready)
+            combo.style().unpolish(combo);combo.style().polish(combo)
 
     def open_sol(self):
         if self.is_busy():return
@@ -144,7 +174,7 @@ class VariablesPanel(QWidget):
 
     def start_read(self,path,password=None):
         if self.is_busy():return
-        if self._password_path(path)!=self._session_path:self.clear_session_password()
+        if self.solution_key(path)!=self._session_path:self.clear_session_password()
         if password is None:password=self.session_password(path)
         self._read_password=password
         self.path=path;self.pending_password=False;self.last_error='';self.job=SolJob(path,password,self)
@@ -152,13 +182,13 @@ class VariablesPanel(QWidget):
         self.set_controls(False);self.status.setText('正在只读提取 SOL 元数据…');self.job.start()
 
     @staticmethod
-    def _password_path(path):return str(Path(path).absolute()).casefold() if path else ''
+    def solution_key(path):return str(Path(path).absolute()).casefold() if path else ''
 
     def session_password(self,path=None):
-        return self._session_password if self._password_path(path or (self.metadata or {}).get('path',''))==self._session_path else None
+        return self._session_password if self.solution_key(path or (self.metadata or {}).get('path',''))==self._session_path else None
 
     def remember_password(self,path,password):
-        self._session_path=self._password_path(path);self._session_password=password or None
+        self._session_path=self.solution_key(path);self._session_password=password or None
 
     def clear_session_password(self):
         self._session_password=None;self._session_path='';self._read_password=None
@@ -174,6 +204,7 @@ class VariablesPanel(QWidget):
 
     def read_stopped(self):
         job=self.job;self.job=None;job.deleteLater();self.set_controls(True)
+        self.target_changed.emit(self.selected_module())
         if self.pending_password:
             self.pending_password=False
             password,ok=QInputDialog.getText(self,'SOL 方案密码','当前方案会话内复用；关闭软件或打开其他方案后清除：',QLineEdit.EchoMode.Password)

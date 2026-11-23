@@ -12,7 +12,7 @@ class ModeStrip(QWidget):
         self.row=QHBoxLayout(self);self.row.setContentsMargins(0,0,0,4);self.row.setSpacing(5)
         self.row.addStretch()
         self.group=QButtonGroup(self);self.group.setExclusive(True)
-        self.marker=QWidget(self);self.marker.setStyleSheet('background:#b5531c;border-radius:1px;')
+        self.marker=QWidget(self);self.marker.setObjectName('ModeMarker')
         self.animation=QPropertyAnimation(self.marker,b'geometry',self)
         self.animation.setDuration(150);self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.group.idClicked.connect(self.setCurrentIndex)

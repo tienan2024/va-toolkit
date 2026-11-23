@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT));sys.path.i
 from PySide6.QtWidgets import QApplication,QStyle,QStyleOptionSpinBox
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from camera_model import CameraSettings
+from camera_model import CameraSettings,workflow_settings
 from camera_transaction import compare,apply_comparison
 from test_camera import FakeCamera
 from toolbox import ToolboxWindow
@@ -24,11 +24,33 @@ class CameraDesktopTests(unittest.TestCase):
         while page.is_busy() and time.monotonic()<end:self.app.processEvents();time.sleep(.01)
         self.app.processEvents();self.assertFalse(page.is_busy(),page.message.text())
 
+    def test_area_working_distance_remains_primary_after_material_edit(self):
+        w=ToolboxWindow();p=w.camera
+        try:
+            p.camera_type.setCurrentIndex(p.camera_type.findData('area5mp'))
+            p.controls['working_distance_mm'].setValue(200)
+            p.recalculate()
+            before=[field.text() for field in p.target_fov_fields.values()]
+            self.assertEqual(before,['281.520','235.520'])
+            self.assertTrue(all(field.isReadOnly() for field in p.target_fov_fields.values()))
+            self.assertTrue(p.controls['vertical_margin_percent'].isHidden())
+            p.controls['target_width_mm'].setValue(220)
+            p.controls['target_length_mm'].setValue(160)
+            p.recalculate()
+            self.assertEqual(p.settings().framing_source,'distance')
+            self.assertEqual(p.settings().working_distance_mm,200)
+            self.assertEqual([field.text() for field in p.target_fov_fields.values()],before)
+        finally:w.close();self.app.processEvents()
+
     def test_fourth_page_offline_calculation_and_area_fields(self):
         w=ToolboxWindow();p=w.camera
         try:
-            w.select_page(3);self.assertTrue(w.camera_nav.isChecked());self.assertEqual(w.pages.count(),4)
-            self.assertEqual(set(p.controls),{f.name for f in fields(CameraSettings)})
+            w.select_page(3);self.assertTrue(w.camera_nav.isChecked());self.assertEqual(w.pages.count(),6)
+            self.assertEqual(set(p.controls)|{'line_inverters'},{f.name for f in fields(CameraSettings)})
+            self.assertEqual(p.settings().camera_model_id,'MV-CL024-91GM')
+            self.assertEqual(p.settings().line_inverters,{'Line0':True,'Line4':True})
+            self.assertEqual((p.plan['metrics']['width'],p.plan['metrics']['height']),(2048,3300))
+            p.load_settings(workflow_settings())
             self.assertTrue(p.plan['metrics']['frequency_pending']);self.assertIsNone(p.plan['metrics']['lines_per_product'])
             self.assertFalse(p.write_button.isEnabled())
             s=CameraSettings(kind='area',target_length_mm=120,frame_selector='FrameStart');p.load_settings(s)

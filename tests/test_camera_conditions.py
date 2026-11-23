@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from toolbox import ToolboxWindow
 from camera_ui import ConditionForm
-from camera_model import config_dict
+from camera_model import config_dict,workflow_settings
 
 
 class CameraConditionTests(unittest.TestCase):
@@ -16,6 +16,7 @@ class CameraConditionTests(unittest.TestCase):
 
     def setUp(self):
         self.w=ToolboxWindow();self.w.resize(1180,760);self.w.show();self.w.select_page(3);self.p=self.w.camera
+        self.p.load_settings(workflow_settings())
         for _ in range(8):self.app.processEvents()
 
     def tearDown(self):self.w.close();self.app.processEvents()

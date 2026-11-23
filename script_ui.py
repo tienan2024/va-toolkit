@@ -1,5 +1,6 @@
 """Product script builder and compiled C# test bench inside the toolbox."""
 import json
+from copy import deepcopy
 from pathlib import Path
 import re
 
@@ -7,13 +8,14 @@ from PySide6.QtCore import Qt,QThread,Signal,QTimer,QEvent
 from code_preview import CSharpPreview
 from script_variables import VariablesPanel
 from sol_apply_ui import SolApplyDialog,SolApplyJob
+from sol_reader import classification_groups
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
     QLineEdit,QCheckBox,QPushButton,QSplitter,QScrollArea,QTableWidget,
     QTableWidgetItem,QHeaderView,QAbstractItemView,QTabWidget,QPlainTextEdit,
     QFileDialog,QApplication,QSpinBox,QComboBox,QGroupBox,QProgressBar,QLayout,QDialog,QDialogButtonBox)
 
 from script_generator import (default_config,validate_config,generate_sources,variable_rows,
-    save_script,run_cases,run_regression,user_regions,parse_ngtype,ScriptError,
+    run_cases,run_regression,user_regions,parse_ngtype,ScriptError,
     port_name,physical_inputs,rename_identifiers,FIXED_INPUTS,OUTPUTS)
 
 
@@ -64,6 +66,7 @@ class ScriptJob(QThread):
 class ScriptPage(QWidget):
     def __init__(self):
         super().__init__();self.worker=None;self.previous=None;self.sources={};self.config=None;self._loading=False;self.ports={};self.variable_notes={};self._apply_password=None
+        self.staged={};self.shared_classification={};self.active_target=None;self.target_base=None;self.ngtype_source=None
         root=QVBoxLayout(self);root.setContentsMargins(0,0,0,0);root.setSpacing(10)
         split=QSplitter(Qt.Orientation.Horizontal);root.addWidget(split,1)
         self.config_panel=QWidget();left=QVBoxLayout(self.config_panel);left.setContentsMargins(4,0,12,4);left.setSpacing(10)
@@ -75,7 +78,7 @@ class ScriptPage(QWidget):
         files=QHBoxLayout()
         self.open_button=self.button('打开产品配置',self.open_config,files)
         self.save_button=self.button('保存产品配置',self.save_config,files);left.addLayout(files)
-        left.addWidget(self.section('NGtype · 直接粘贴 VM 中的整行内容'))
+        left.addWidget(self.section('NGtype · 次品分类'))
         self.ngtype_text=QLineEdit();self.ngtype_text.setPlaceholderText('污点-接头-内装折角-导流层缺失')
         self.ngtype_text.setToolTip('自动按-拆分，顺序就是输出位顺序；无需逐项建立类型。');left.addWidget(self.ngtype_text)
         self.type_summary=QLabel();self.type_summary.setObjectName('Subtle');self.type_summary.setWordWrap(True)
@@ -97,7 +100,11 @@ class ScriptPage(QWidget):
         column_layout.addWidget(scroll,1);split.addWidget(column)
         right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(8,0,0,0);right_layout.setSpacing(8)
         toolbar=QHBoxLayout();note=QLabel('修改产品规则，预览将应用到目标模块的脚本。');note.setObjectName('Subtle');note.setWordWrap(True);toolbar.addWidget(note,1)
-        self.copy_button=self.button('复制脚本',self.copy_code,toolbar);self.save_cs_button=self.button('保存 .cs',self.save_cs,toolbar);right_layout.addLayout(toolbar)
+        self.copy_button=self.button('复制脚本',self.copy_code,toolbar)
+        self.stage_button=self.button('暂存',self.stage_module,toolbar)
+        self.stage_button.setEnabled(False)
+        self.stage_button.setToolTip('暂存当前模块的配置和代码，切回时恢复。仅在本次运行有效。')
+        right_layout.addLayout(toolbar)
         self.tabs=QTabWidget();right_layout.addWidget(self.tabs,1);self.code_views=[]
         for filename in ('脚本代码',):
             view=CSharpPreview()
@@ -106,6 +113,7 @@ class ScriptPage(QWidget):
         self.sol_panel=self.variables.sol_controls;root.insertWidget(0,self.sol_panel)
         self.variables.edited.connect(self.edit_variable);self.variables.apply_requested.connect(self.choose_sol_mapping)
         self.variables.write_requested.connect(self.review_sol_application)
+        self.variables.target_changed.connect(self.change_target)
         self.tabs.addTab(self.variables,'变量清单')
         split.addWidget(right);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([400,800])
         self.progress=QProgressBar();self.progress.setTextVisible(False);self.progress.setFixedHeight(5);self.progress.hide();root.addWidget(self.progress)
@@ -176,7 +184,7 @@ class ScriptPage(QWidget):
                 table.setCellWidget(row,column,choice);choice.currentIndexChanged.connect(self.changed)
         self._loading=loading
 
-    def load_config(self,config):
+    def load_config(self,config,previous=None,ngtype_source=None):
         c=validate_config(config);self._loading=True
         self.ports=dict(c.get('ports',{}));self.variable_notes=dict(c.get('variable_notes',{}))
         self.product.setText(c['product']);self.use_ai.setChecked(c['use_ai'])
@@ -184,13 +192,15 @@ class ScriptPage(QWidget):
         self.signals.clearContents();self.aliases.clearContents()
         self.fill(self.signals,[[r['name'],r['type']] for r in c['signals']])
         self.fill(self.aliases,[[{'contains':'包含','exact':'等于'}[r['match']],r['value'],r['type']] for r in c['aliases']])
-        self.previous=None;self._loading=False;self.refresh()
+        self.previous=previous;self.ngtype_source=ngtype_source;self._loading=False;self.refresh()
 
     def refresh(self):
         self.timer.stop()
         try:
             types=parse_ngtype(self.ngtype_text.text())
-            self.type_summary.setText('已解析 '+str(len(types))+' 类；输出位顺序与 NGtype 一致。')
+            source=self.ngtype_source
+            origin=('来自「'+source[0]+'」 · ') if source and source[1]==tuple(types) else ''
+            self.type_summary.setText(origin+'已解析 '+str(len(types))+' 类；输出位顺序与 NGtype 一致。')
             self.sync_targets(types)
             c=self.read_config();sources=generate_sources(c,self.previous)
             old_types='-'.join(self.config['types']) if self.config else None
@@ -239,8 +249,7 @@ class ScriptPage(QWidget):
                 c.setdefault('ports',{})[key]=name;c.setdefault('variable_notes',{})[key]=note
             c=validate_config(c)
             previous=rename_identifiers(self.previous,{old:name}) if self.previous else None
-            self.load_config(c);self.previous=previous
-            if previous:self.refresh()
+            self.load_config(c,previous,self.ngtype_source)
         except Exception as exc:
             if self.config:self.variables.set_template(variable_rows(self.config))
             self.notify(str(exc),True)
@@ -257,34 +266,171 @@ class ScriptPage(QWidget):
 
     def choose_sol_mapping(self,module):
         try:
-            signals=self.sol_signals(module);c=self.read_config()
+            signals=self.sol_signals(module)
+            automatic,candidates=self.sol_classification(module)
             dialog=QDialog(self);dialog.setWindowTitle('将 SOL 变量用于当前 NG 模板');dialog.resize(520,400)
-            layout=QVBoxLayout(dialog);info=QLabel('变量已自动读取。请确认各独立信号对应的 NG 类型；将使用当前模板生成逻辑，原 SOL 不变。')
+            if automatic is not None:
+                info_text=f'NGtype 来自全局变量「{automatic[0]}」。'
+            elif candidates:
+                info_text='当前流程没有可自动选用的次品分类，可选择共用来源。'
+            else:
+                info_text='没有可用的全局次品分类，使用左侧手动填写的 NGtype。'
+            layout=QVBoxLayout(dialog);info=QLabel(info_text+' 请确认各独立信号对应的类型。')
+            info.setTextFormat(Qt.TextFormat.PlainText)
             info.setWordWrap(True);layout.addWidget(info)
-            content=QWidget();form=QFormLayout(content);choices={};existing={r['name']:r['type'] for r in c['signals']}
+            source_picker=None
+            if automatic is None and candidates:
+                source_picker=QComboBox()
+                source_picker.setAccessibleName('NGtype 共用来源')
+                source_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                source_picker.setMinimumContentsLength(20)
+                source_picker.addItem('请选择 NGtype 共用来源')
+                for index,(name,types) in enumerate(candidates):
+                    source_picker.addItem(name+' · '+'-'.join(types),index)
+                source_picker.addItem('使用左侧手动填写的 NGtype',len(candidates))
+                layout.addWidget(source_picker)
+            content=QWidget();form=QFormLayout(content);choices={}
+            existing={self.text(self.signals,i,0):self.target_value(self.signals,i,1) for i in range(self.signals.rowCount())}
             for signal in signals:
-                choice=QComboBox();choice.addItem('请选择对应类型','')
-                for target in c['types']:choice.addItem(target,target)
-                choice.setCurrentIndex(max(0,choice.findData(existing.get(signal['name'],''))))
+                choice=QComboBox()
                 form.addRow(signal['name'],choice);choices[signal['name']]=choice
             scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(content);layout.addWidget(scroll,1)
             error=QLabel();error.setWordWrap(True);layout.addWidget(error)
             buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);layout.addWidget(buttons)
+
+            def selected_types():
+                if automatic is not None:
+                    return list(automatic[1]),automatic
+                if source_picker is not None:
+                    index=source_picker.currentData()
+                    if index is None:
+                        raise ScriptError('请选择一个共用变量，或使用手动填写。')
+                    if index<len(candidates):
+                        source=candidates[index]
+                        return list(source[1]),source
+                return parse_ngtype(self.ngtype_text.text()),None
+
+            def update_choices():
+                try:
+                    types,_=selected_types()
+                    error.clear()
+                except ScriptError as exc:
+                    types=[]
+                    error.setText(str(exc))
+                for name,choice in choices.items():
+                    previous=choice.currentData() or existing.get(name,'')
+                    choice.clear()
+                    choice.addItem('请选择对应类型','')
+                    for target in types:choice.addItem(target,target)
+                    choice.setCurrentIndex(max(0,choice.findData(previous)))
+
             def accept():
+                try:
+                    selection=selected_types()
+                except ScriptError as exc:
+                    error.setText(str(exc));return
                 if any(not q.currentData() for q in choices.values()):error.setText('请为每个独立信号选择类型。');return
+                try:
+                    self.apply_sol_module(module,{n:q.currentData() for n,q in choices.items()},selection=selection)
+                except ScriptError as exc:
+                    error.setText(str(exc));return
+                if source_picker is not None:
+                    if selection[1] is not None:
+                        self.shared_classification[self.current_solution_key()]=selection[1]
+                    else:
+                        self.shared_classification.pop(self.current_solution_key(),None)
                 dialog.accept()
+
+            if source_picker is not None:
+                shared=self.shared_classification.get(self.current_solution_key())
+                if shared in candidates:
+                    source_picker.setCurrentIndex(candidates.index(shared)+1)
+                source_picker.currentIndexChanged.connect(update_choices)
+            update_choices()
             buttons.accepted.connect(accept);buttons.rejected.connect(dialog.reject)
-            if dialog.exec():self.apply_sol_module(module,{n:q.currentData() for n,q in choices.items()})
+            dialog.exec()
         except Exception as exc:self.notify(str(exc),True)
 
-    def apply_sol_module(self,module,mappings):
-        signals=self.sol_signals(module);c=self.read_config()
-        c['signals']=[{'name':r['name'],'type':mappings.get(r['name'],'')} for r in signals]
+    def current_solution_key(self):
+        return self.variables.solution_key((self.variables.metadata or {}).get('path',''))
+
+    def sol_classification(self,module):
+        variables=(self.variables.metadata or {}).get('classification_variables',[])
+        options=[]
+        for variable in variables:
+            try:
+                types=parse_ngtype(variable['value'])
+            except ScriptError:
+                continue
+            if all(len(value)<=80 and '|' not in value and all(ord(c)>=32 for c in value) for value in types):
+                options.append({'name':variable['name'],'types':tuple(types)})
+        scoped,common=classification_groups(options,module['flow'])
+        matches=scoped or common
+        candidates=list(dict.fromkeys((entry['name'],entry['types']) for entry in options))
+        automatic=(matches[0]['name'],matches[0]['types']) if len(matches)==1 else None
+        return automatic,candidates
+
+    def apply_sol_module(self,module,mappings,*,selection=None):
+        signals=self.sol_signals(module)
+        if selection is None:
+            source,_=self.sol_classification(module)
+            selection=(list(source[1]),source) if source else (parse_ngtype(self.ngtype_text.text()),None)
+        types,source=selection
         missing=not {'aiResult','Label_name'}.issubset({r['name'] for r in module['inputs']})
-        if missing:c['use_ai']=False
-        c.pop('ports',None);c.pop('variable_notes',None);self.load_config(c)
+        aliases=[{'match':{'包含':'contains','等于':'exact'}.get(self.text(self.aliases,i,0),self.text(self.aliases,i,0)),
+                  'value':self.text(self.aliases,i,1),'type':self.target_value(self.aliases,i,2)}
+                 for i in range(self.aliases.rowCount())]
+        retained=[alias for alias in aliases if alias['type'] in types]
+        config={'schema':'vt-script-product/1','product':self.product.text(),'use_ai':self.use_ai.isChecked() and not missing,
+                'types':types,'aliases':retained,'signals':[{'name':r['name'],'type':mappings.get(r['name'],'')} for r in signals]}
+        self.load_config(config,ngtype_source=source)
+        self.runtime_types.setText('-'.join(types))
         self.variables.source.setCurrentIndex(0)
-        self.notify('已应用 '+module['flow']+' / '+module['name']+' 的变量，使用当前 NG 模板生成逻辑。缺失的固定输入和标准输出会在应用时补齐，上游仍需配置。'+('AI 输入不完整，已关闭 AI 判定。' if missing else '请确认本产品 AI 规则。'))
+        detail=f'已从「{source[0]}」读取 NGtype。' if source else '未找到适用的次品分类，沿用当前 NGtype。'
+        if len(retained)!=len(aliases):
+            detail+=f'已移除 {len(aliases)-len(retained)} 条目标不在本流程的 AI 归类规则，请核对。'
+        if missing:
+            detail+='AI 输入不完整，已关闭 AI 判定。'
+        self.notify('已导入 '+module['flow']+' / '+module['name']+' 的变量。'+detail)
+
+    @staticmethod
+    def module_key(module):
+        return module['flow_id'],module['id']
+
+    def change_target(self,module):
+        path=(self.variables.metadata or {}).get('path','')
+        key=(self.variables.solution_key(path),*self.module_key(module)) if module else None
+        if key!=self.active_target:
+            if self.active_target is None:
+                try:
+                    self.target_base=(self.read_config(),self.previous,self.ngtype_source)
+                except ScriptError:
+                    self.target_base=(default_config(),None,None)
+            self.active_target=key
+            if key:
+                draft=self.staged.get(key)
+                self.load_config(*(draft or self.target_base))
+                if draft:
+                    self.runtime_types.setText('-'.join(draft[0]['types']))
+                    self.notify('已恢复 '+module['flow']+' / '+module['name']+' 的暂存。')
+        self.update_stage_markers()
+
+    def update_stage_markers(self):
+        path=self.variables.solution_key((self.variables.metadata or {}).get('path',''))
+        self.variables.mark_staged({(flow,module) for source,flow,module in self.staged if source==path})
+        self.stage_button.setText('更新暂存' if self.active_target in self.staged else '暂存')
+        self.stage_button.setEnabled(self.active_target is not None and not self.is_busy())
+
+    def stage_module(self):
+        if self.is_busy() or self.active_target is None:
+            return
+        config=self.refresh()
+        if config is None:
+            return
+        self.staged[self.active_target]=(deepcopy(config),self.previous,self.ngtype_source)
+        self.update_stage_markers()
+        module=self.variables.selected_module()
+        self.notify('已暂存 '+module['flow']+' / '+module['name']+'。')
 
     def review_sol_application(self,module):
         if self.is_busy():return
@@ -314,7 +460,7 @@ class ScriptPage(QWidget):
         self.worker=SolApplyJob(request,self);self.worker.result.connect(self.test_finished)
         self.worker.failed.connect(self.test_failed);self.worker.finished.connect(self.job_stopped)
         self.worker.progress.connect(self.notify)
-        for widget in (self.config_panel,self.test_inputs,self.run_button,self.regression_button,self.save_cs_button,self.variables,self.sol_panel):widget.setEnabled(False)
+        for widget in (self.config_panel,self.test_inputs,self.run_button,self.regression_button,self.stage_button,self.variables,self.sol_panel):widget.setEnabled(False)
         self.progress.setRange(0,0);self.progress.show();self.notify('正在准备 VM 编译与方案另存…');self.worker.start()
 
     def add_alias(self):
@@ -348,7 +494,7 @@ class ScriptPage(QWidget):
         path,_=QFileDialog.getSaveFileName(self,'保存产品配置',c['product']+'.json','JSON (*.json)')
         if path:
             try:
-                Path(path).write_text(json.dumps(c,ensure_ascii=False,indent=2),encoding='utf-8');self.notify('已保存配置；导入的用户代码请通过“保存 .cs”保存。')
+                Path(path).write_text(json.dumps(c,ensure_ascii=False,indent=2),encoding='utf-8');self.notify('已保存产品配置。')
             except Exception as exc:self.notify('配置保存失败：'+str(exc),True)
 
     def import_regions(self):
@@ -360,19 +506,6 @@ class ScriptPage(QWidget):
         except Exception as exc:self.notify(str(exc),True)
 
     def clear_regions(self):self.previous=None;self.refresh()
-
-    def save_cs(self,path=None):
-        c=self.refresh()
-        if c is None:return
-        if not path:
-            dialog=QFileDialog(self,'保存可导入VM的脚本','UserScript.cs','C# (*.cs)')
-            dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave);dialog.setDefaultSuffix('cs')
-            if not dialog.exec():return
-            path=dialog.selectedFiles()[0]
-        try:
-            result=save_script(c,path,self.previous,overwrite=True)
-            self.notify('已保存单个脚本：'+result['output']+'；VM中的输入、输出变量仍需手工配置。')
-        except Exception as exc:self.notify(str(exc),True)
 
     def copy_code(self):
         if self.refresh() is not None:
@@ -428,7 +561,7 @@ class ScriptPage(QWidget):
         self.worker=ScriptJob(action,c,self.current_case(),self.previous,self)
         self.worker.result.connect(self.test_finished);self.worker.failed.connect(self.test_failed);self.worker.finished.connect(self.job_stopped)
         self.config_panel.setEnabled(False);self.test_inputs.setEnabled(False);self.run_button.setEnabled(False);self.regression_button.setEnabled(False)
-        self.save_cs_button.setEnabled(False)
+        self.stage_button.setEnabled(False)
         self.variables.setEnabled(False)
         self.sol_panel.setEnabled(False)
         self.progress.setRange(0,0);self.progress.show();self.test_status.setText('正在编译并执行 C#…');self.notify('正在编译生成的源码并运行离线用例…');self.worker.start()
@@ -441,11 +574,20 @@ class ScriptPage(QWidget):
     def test_finished(self,action,data):
         if action=='apply':
             if data.get('metadata'):
-                self.variables.set_metadata(data['metadata'])
+                source=self.variables.solution_key(self.variables.metadata['path'])
+                destination=self.variables.solution_key(data['metadata']['path'])
+                if source in self.shared_classification:
+                    self.shared_classification[destination]=self.shared_classification.pop(source)
+                target_id=str(data['module_id'])
+                for key in list(self.staged):
+                    if key[0]==source:
+                        draft=self.staged.pop(key)
+                        if key[2]!=target_id:
+                            self.staged[(destination,*key[1:])]=draft
+                target=next(m for m in data['metadata']['scripts'] if m['id']==target_id)
+                self.active_target=(destination,*self.module_key(target))
+                self.variables.set_metadata(data['metadata'],target_id=target_id)
                 self.variables.remember_password(data['metadata']['path'],self._apply_password)
-                target=next(m for m in data['metadata']['scripts'] if m['id']==str(data['module_id']))
-                self.variables.flow.setCurrentIndex(self.variables.flow.findData(target['flow_id']))
-                self.variables.module.setCurrentIndex(self.variables.module.findData(target['id']))
             self.variables.status.setText('已保存并继续编辑：'+data['output'])
             self._apply_password=None
             self.notify('已继续使用新方案：'+data['output']+'。可切换流程修改下一脚本，之前已应用的修改会保留。检测流程未运行。')
@@ -465,9 +607,9 @@ class ScriptPage(QWidget):
     def job_stopped(self):
         self._apply_password=None
         self.config_panel.setEnabled(True);self.test_inputs.setEnabled(True);self.run_button.setEnabled(True);self.regression_button.setEnabled(True);self.progress.hide()
-        self.save_cs_button.setEnabled(True)
         self.variables.setEnabled(True)
         self.sol_panel.setEnabled(True)
         job=self.worker;self.worker=None;job.deleteLater()
+        self.update_stage_markers()
 
     def is_busy(self):return self.worker is not None or self.variables.is_busy()

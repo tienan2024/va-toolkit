@@ -8,18 +8,38 @@ def model_preset(model):
     return next((p for p in PRESETS.values() if model_identity(p['model'])==model_identity(model)),None)
 
 
+def preferred_frame_selector(model, kind):
+    if kind=='line':
+        return 'FrameBurstStart'
+    return (model_preset(model) or {}).get('frame_selector','FrameStart')
+
+
+CS050_FIELD_CAMERA={
+    'kind':'area','sensor_width':2448,'sensor_height':2048,'pixel_pitch_um':3.45,
+    'frame_inputs':('Line0','Line2'),'output_lines':('Line1','Line2'),
+    'reference_fps':23.0,'reference_exposure_us':45,'frame_selector':'FrameBurstStart',
+    'software_frame_trigger':True,'strobe_outputs':True,'field_reference':True,
+}
+
+
 PRESETS={
     'line2k':{'kind':'line','sensor_width':2048,'sensor_height':2,'pixel_pitch_um':7.0,'model':'MV-CL024-91GM','color':False,'id':9570},
     'line2k_color':{'kind':'line','sensor_width':2048,'sensor_height':3,'pixel_pitch_um':7.0,'model':'MV-CL024-91GC','color':True,'id':9576},
     'line4k':{'kind':'line','sensor_width':4096,'sensor_height':2,'pixel_pitch_um':7.0,'model':'MV-CL042-91GM','color':False,'id':7996},
     'line4k_color':{'kind':'line','sensor_width':4096,'sensor_height':2,'pixel_pitch_um':7.0,'model':'MV-CL042-91GC','color':True,'id':7997},
-    'area5mp':{'kind':'area','sensor_width':2448,'sensor_height':2048,'pixel_pitch_um':3.45,'model':'MV-CS050-60GM V5','color':False,'id':12568},
-    'area5mp_color':{'kind':'area','sensor_width':2448,'sensor_height':2048,'pixel_pitch_um':3.45,'model':'MV-CS050-60GC V5','color':True,'id':12567},
+    'area5mp':{'kind':'area','sensor_width':2448,'sensor_height':2048,'pixel_pitch_um':3.45,'model':'MV-CS050-60GM V5','color':False,'id':12568,
+              'frame_inputs':('Line0','Line2'),'output_lines':('Line1','Line2'),'reference_fps':24.4,'reference_exposure_us':45},
+    'area5mp_color':{'kind':'area','sensor_width':2448,'sensor_height':2048,'pixel_pitch_um':3.45,'model':'MV-CS050-60GC V5','color':True,'id':12567,
+                    'frame_inputs':('Line0','Line2'),'output_lines':('Line1','Line2'),'reference_fps':24.4,'reference_exposure_us':45},
+    'area5mp_standard':{**CS050_FIELD_CAMERA,'model':'MV-CS050-60GM','color':False,'id':6571,'field_pixel_format':'Mono8',
+                       'source':'https://www.hikrobotics.com/en/machinevision/productdetail/?id=6571'},
+    'area5mp_standard_color':{**CS050_FIELD_CAMERA,'model':'MV-CS050-60GC','color':True,'id':6572,'field_pixel_format':'BayerGR8',
+                             'source':'https://www.hikrobotics.com/en/machinevision/productdetail/?id=6572'},
 }
 for _p in PRESETS.values():
     _p['zh']=_p['model']+' · '+('彩色' if _p['color'] else '黑白')
     _p['en']=_p['model']+' · '+('Color' if _p['color'] else 'Mono')
-    _p['source']='https://www.hikrobotics.com/cn/machinevision/productdetail/?id='+str(_p['id'])
+    _p.setdefault('source','https://www.hikrobotics.com/cn/machinevision/productdetail/?id='+str(_p['id']))
 
 # Fixed pairings are supplied by the operator; never infer them from model order.
 LENSES={
@@ -71,6 +91,7 @@ LABELS={
 }
 
 FIELD_LABELS={
+    'line_inverters':'Line inversion',
     'framing_source':'Framing','horizontal_margin_percent':'Horizontal margin','vertical_margin_percent':'Vertical margin',
     'cycle_idle_lines':'Min. cycle idle','height_rounding':'Height rounding',
     'cycle_travel_mm':'Measured Z-cycle travel','frequency_strategy':'Frequency strategy',
@@ -78,7 +99,7 @@ FIELD_LABELS={
     'working_distance_mm':'Working distance','focal_length_mm':'Focal length',
     'pixel_pitch_um':'Pixel pitch','x_mm_per_px':'Pixel precision',
     'image_horizontal_margin_mm':'Horizontal margin','image_vertical_margin_mm':'Vertical background',
-    'frame_line':'Frame trigger','encoder_line':'Encoder A input','frame_selector':'Trigger selector',
+    'frame_line':'Frame trigger','frame_trigger_enabled':'Enable frame trigger','frame_delay_us':'Frame trigger delay','encoder_line':'Encoder A input','frame_selector':'Trigger selector',
     'frame_edge':'Frame trigger edge','line_edge':'Line trigger edge','input_format':'Input format',
     'encoder_source_b':'Encoder B input','encoder_output_mode':'Encoder output direction',
     'encoder_counter_mode':'Encoder count direction','converter_input_source':'Converter input source',
@@ -86,6 +107,7 @@ FIELD_LABELS={
     'a_debounce_ns':'A debouncer','z_debounce_ns':'Frame debouncer','output0_enabled':'Enable output 1',
     'output4_enabled':'Enable output 2','output0_line':'Output 1 line','output4_line':'Output 2 line',
     'output0_source':'Output 1 source','output4_source':'Output 2 source','output_mode':'Output mode',
+    'strobe_delay_us':'Strobe delay','strobe_pre_delay_us':'Strobe pre-delay',
     'strobe_enable':'Strobe enable','strobe_duration_us':'Output 2 duration','exposure_us':'Exposure',
     'gain':'Gain','pixel_format':'Pixel format','compression':'HB compression','line_y_source':'Line Y source',
     'y_mm_per_px':'Y precision','sensor_width':'Sensor width','sensor_height':'Sensor height',

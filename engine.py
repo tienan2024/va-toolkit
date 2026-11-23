@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 import random
 import re
+import shutil
+from tempfile import mkdtemp
 from typing import Callable
 import uuid
 
@@ -17,7 +19,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from vt_xml import write_vt_xml
 
-VERSION = "7.18.3"
+VERSION = "7.19.18"
 MAX_ROI_REGIONS = 64
 MAX_TOTAL_SAMPLES = 100_000
 SCHEMA = "vt-defect-lab/1"
@@ -85,6 +87,17 @@ def extract_asset(image: Image.Image, points: list[tuple[float, float]],
     ImageDraw.Draw(mask).polygon([(x-left, y-top) for x, y in xy], fill=255)
     if np.count_nonzero(np.asarray(mask)) < 4:
         raise SynthesisError("选区没有有效面积，请重新圈选。")
+    reference, reference_rgb = _estimate_reference(image, patch, (left, top, right, bottom))
+    return Asset(patch, mask, reference, {
+        "source_ng": str(source), "source_size": list(image.size),
+        "source_mode": image.mode,
+        "source_polygon_xy": [[round(x, 3), round(y, 3)] for x, y in xy],
+        "source_bbox_xyxy": [left, top, right, bottom],
+    }, reference_rgb)
+
+
+def _estimate_reference(image, patch, box):
+    left, top, right, bottom = box
     margin = max(8, round(max(patch.size) * 0.12))
     context = (max(0, left-margin), max(0, top-margin),
                min(image.width, right+margin), min(image.height, bottom+margin))
@@ -101,12 +114,47 @@ def extract_asset(image: Image.Image, points: list[tuple[float, float]],
         reference = float(np.percentile(gray_context[outside], 65)) if outside.any() else float(np.percentile(gray_patch, 90))
     else:
         reference = float(np.percentile(surrounding[outside], 65)) if outside.any() else float(np.percentile(np.asarray(patch), 90))
-    return Asset(patch, mask, max(1.0, reference), {
-        "source_ng": str(source), "source_size": list(image.size),
-        "source_mode": image.mode,
-        "source_polygon_xy": [[round(x, 3), round(y, 3)] for x, y in xy],
-        "source_bbox_xyxy": [left, top, right, bottom],
-    }, reference_rgb)
+    return max(1.0, reference), reference_rgb
+
+
+def convert_color_copies(items, mode, output_folder):
+    """Convert imported images and their existing annotations as one set."""
+    if mode not in ("L", "RGB"):
+        raise SynthesisError("转换目标须为 8 位灰度或 24 位 RGB。")
+    output = None
+    converted_items = []
+    try:
+        for row, path, asset in items:
+            source = Path(path)
+            try:
+                original = load_image(source)
+                if asset is not None and (list(original.size) != asset.provenance.get("source_size")
+                                          or original.mode != asset.pixels.mode):
+                    raise SynthesisError("原图尺寸或格式与已圈选素材不一致，请重新导入并圈选。")
+                if original.mode == mode:
+                    continue
+                if output is None:
+                    output = Path(mkdtemp(prefix=f"VT-{mode}-", dir=Path(output_folder).resolve()))
+                target = output / f"{row + 1:04d}_{source.stem[:80]}.bmp"
+                converted = original.convert(mode)
+                if asset is not None:
+                    box = tuple(asset.provenance["source_bbox_xyxy"])
+                    patch = asset.pixels.convert(mode)
+                    reference, reference_rgb = _estimate_reference(converted, patch, box)
+                    provenance = dict(asset.provenance, source_ng=str(target), source_mode=mode,
+                                      original_source_ng=asset.provenance.get("original_source_ng", str(source)),
+                                      original_source_mode=asset.provenance.get("original_source_mode", original.mode))
+                    asset = replace(asset, pixels=patch, reference_gray=reference,
+                                    reference_rgb=reference_rgb, provenance=provenance)
+                converted.save(target, format="BMP")
+                converted_items.append((row, str(target), asset))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise SynthesisError(f"「{source.name}」转换失败：{exc}") from exc
+    except BaseException:
+        if output is not None:
+            shutil.rmtree(output, ignore_errors=True)
+        raise
+    return converted_items
 
 
 @dataclass

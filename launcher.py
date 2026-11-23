@@ -42,7 +42,9 @@ def verify_package(report_path):
         startup_shows=[]
         class StartupProbe(QtCore.QObject):
             def eventFilter(self,obj,event):
-                if isinstance(obj,QWidget) and obj.isWindow() and event.type()==QtCore.QEvent.Type.Show:startup_shows.append(obj.metaObject().className())
+                if (event.type() == QtCore.QEvent.Type.Show and isinstance(obj, QWidget)
+                    and obj.isWindow() and obj.graphicsProxyWidget() is None):
+                    startup_shows.append(obj.metaObject().className())
                 return False
         startup_probe=StartupProbe();app.installEventFilter(startup_probe)
         toolbox = ToolboxWindow()
@@ -65,6 +67,133 @@ def verify_package(report_path):
 
         with tempfile.TemporaryDirectory(prefix='vt_package_test_') as folder:
             root = Path(folder)
+            import hashlib
+            import socket
+            import re
+            import subprocess
+            from annotation_adb import verified_adb
+            from annotation_ui import BRIDGE, RECEIVER
+            for line in (BRIDGE / 'SHA256SUMS.txt').read_text(encoding='utf-8-sig').splitlines():
+                if line.strip():
+                    expected, name = line.split()
+                    if hashlib.sha256((BRIDGE / name).read_bytes()).hexdigest() != expected:
+                        raise RuntimeError('Annotation asset digest differs: '+name)
+            annotation = toolbox.annotation
+            toolbox.select_page(5)
+            if (not toolbox.annotation_nav.isChecked() or annotation.missing(RECEIVER, 'README.md')
+                    or (BRIDGE / 'windows/PenReceiver.exe').exists()):
+                raise RuntimeError('Annotation page or resources missing')
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                adb=verified_adb(BRIDGE/'platform-tools')
+                if adb is None or subprocess.run([str(adb),'version'], capture_output=True,
+                        timeout=10, creationflags=subprocess.CREATE_NO_WINDOW).returncode != 0:
+                    raise RuntimeError('Bundled Android Debug Bridge is missing or unusable')
+                annotation.receiver_button.click()
+                wait_worker(annotation)
+                if not annotation.receiver.ready or not re.fullmatch(r'\d{8}', annotation.pairing_code):
+                    raise RuntimeError('Packaged annotation receiver failed to start: '+annotation.status.text())
+                if annotation.control.isChecked() or annotation.code.text()==annotation.pairing_code:
+                    raise RuntimeError('Annotation receiver must start in observe mode with the code hidden')
+                deadline=time.monotonic()+3
+                while not annotation.screen_options and time.monotonic()<deadline:
+                    app.processEvents()
+                    time.sleep(.01)
+                if not annotation.screen_options:
+                    raise RuntimeError('Packaged annotation screen enumeration failed')
+                annotation.screen_picker.setCurrentIndex(1)
+                selected, width, height, _ = annotation.screen_options[0]
+                deadline=time.monotonic()+3
+                while annotation.selected_screen_ack!=selected and time.monotonic()<deadline:
+                    app.processEvents()
+                    time.sleep(.01)
+                if annotation.selected_screen_ack!=selected:
+                    raise RuntimeError('Packaged screen choice did not reach the receiver')
+                for armed, label in ((True,'控制已开启'),(False,'仅观察')):
+                    annotation.control.setChecked(armed)
+                    deadline=time.monotonic()+3
+                    while label not in annotation.connection.text() and time.monotonic()<deadline:
+                        app.processEvents()
+                        time.sleep(.01)
+                    if label not in annotation.connection.text():
+                        raise RuntimeError('Packaged input-control command did not reach the receiver')
+                with (socket.create_connection(('127.0.0.1',18765), timeout=3),
+                      socket.create_connection(('127.0.0.1',18767), timeout=3) as client, client.makefile('rwb') as stream):
+                    def request(data):
+                        stream.write((json.dumps(data)+'\n').encode())
+                        stream.flush()
+                        return json.loads(stream.readline())
+                    # Old stored dimensions must not override the screen actually chosen for this session.
+                    reply=request({'token':annotation.pairing_code,'autoDisplay':True,'width':123,'height':123})
+                    if (reply.get('status'),reply.get('displayWidth'),reply.get('displayHeight'))!=('ready',width,height):
+                        raise RuntimeError('Packaged annotation handshake failed')
+                    if request({'phase':'tap','button':'left','x':.5,'y':.5}).get('status')!='observed':
+                        raise RuntimeError('Packaged annotation observe path failed')
+            finally:
+                os.chdir(previous_cwd)
+                annotation.receiver.stop()
+            if annotation.receiver.ready or annotation.code.text()!='—':
+                raise RuntimeError('Packaged annotation receiver did not shut down')
+            toolbox.select_page(1)
+            report['annotation_bridge_receiver']=True
+            from openpyxl import load_workbook
+            from shipping_ui import INCLUDED
+            shipping = toolbox.shipping
+            if 'MV-CL024-91GM' not in shipping.catalog.get('相机', {}):
+                raise RuntimeError('Frozen packing list model catalog missing')
+            shipping.project_name.setText('TEST_ONLY_packing')
+            shipping.cabinet_model.setEditText('TEST-CAB')
+            pair = shipping.pairs[0]
+            pair.data.setEditText(INCLUDED)
+            pair.use_extension.setChecked(True)
+            pair.display_extension.setEditText('TEST-EXTENSION')
+            shipping.add_pair()
+            second_pair = shipping.pairs[1]
+            second_pair.pc.setEditText('TEST-IPC-2')
+            second_pair.display.setEditText('22寸显示器')
+            second_pair.data.setEditText(INCLUDED)
+            second_station = shipping.stations[1]
+            second_station.host_choice.setCurrentIndex(second_station.host_choice.findData(second_pair.number))
+            shipping.auto_layout()
+            if shipping.pair_layout.getItemPosition(shipping.pair_layout.indexOf(second_pair))[:2] != (0, 1):
+                raise RuntimeError('Frozen packing list lost the side-by-side IPC layout')
+            station_presets = [key for key in shipping.templates if key.startswith('工位')]
+            for station, preset in zip(shipping.stations, station_presets):
+                shipping.apply_preset(station, preset)
+            shipping.plc_length.setText('20')
+            shipping.plc_needed.setValue(8)
+            shipping.destination = root/'shipping-output'
+            station = shipping.stations[0]
+            cable_row = next(row for row, values in station.table.values() if values[0] == '光源延长线')
+            station.table.item(cable_row, 2).setText('0')
+            shipping.export_button.click()
+            if shipping.last_export is not None or not any('缺少光源线' in wire.toolTip() for wire in shipping.wires):
+                raise RuntimeError('Frozen packing list omitted the missing light cable check')
+            station.table.item(cable_row, 2).setText('1')
+            shipping.export_button.click()
+            shipment = load_workbook(shipping.last_export,read_only=True,data_only=True)
+            try:
+                if shipment.sheetnames != ['发货明细', '备料汇总']:
+                    raise RuntimeError('Frozen packing list sheets missing')
+                details = list(shipment.active.iter_rows(min_row=6, values_only=True))
+                totals = {row[2]: row[4] for row in shipment['备料汇总'].iter_rows(min_row=6, values_only=True)}
+                camera_stations = [row[1] for row in details if row[2] == '相机']
+                camera_hosts = [row[7] for row in details if row[2] == '相机']
+                plc_lines = [(row[3], row[5]) for row in details if row[2] == 'PLC 通讯线']
+                pair_names = {row[2] for row in details if row[1] == '机柜 / 配套 1'}
+                if (camera_stations != ['工位 1', '工位 2'] or plc_lines != [('8 芯 × 20 m', 1)] or
+                    camera_hosts != [pair.pc_caption(), second_pair.pc_caption()] or
+                    pair_names != {'工控机','显示器','高清线','显示器电源延长线'} or
+                    ('机柜','单屏机柜','TEST-CAB') not in {row[1:4] for row in details} or
+                    not any(row[2] == '高清线' and row[5] == 0 and row[6] == INCLUDED for row in details) or
+                    totals.get('TEST-EXTENSION') != 1 or
+                    totals.get('MV-CL024-91GM') != 2 or totals.get('红外光源延长线30M') != 2 or
+                    shipment.active['B2'].value != 'TEST_ONLY_packing'):
+                    raise RuntimeError('Frozen packing list creation or export failed')
+            finally:
+                shipment.close()
+            report['shipping_excel_export'] = True
             yy, xx = np.indices((320, 400))
             image = Image.fromarray((180 + xx%11 + yy%7).astype(np.uint8))
             ok = root/'TEST_ONLY_ok.bmp'
@@ -300,14 +429,13 @@ def verify_package(report_path):
                 raise RuntimeError('Frozen script generation or compiled C# result differs: '+script_page.message.text())
             script_page.start_test('regression');wait_worker(script_page)
             if '18 / 18' not in script_page.test_status.text():raise RuntimeError('Frozen script regression failed')
-            from script_generator import default_config,save_script
-            save_script(default_config(),root/'UserScript.cs')
+            from script_generator import default_config
             no_ai=default_config();no_ai['use_ai']=False;script_page.load_config(no_ai)
             script_page.ai_result.setCurrentIndex(1);script_page.array_state.setCurrentIndex(2)
             script_page.start_test('frame');wait_worker(script_page)
             if '0 次' not in script_page.test_status.text() or script_page.output_values.item(0,2).text()!='1|1|1|1|1':
                 raise RuntimeError('Frozen no-AI compatibility failed')
-            report.update(script_gui_compiled=True,script_regression_passed=18,script_no_ai_compatible=True,script_single_cs_saved=True,script_ngtype_auto_parse=True,script_csharp_highlight=True)
+            report.update(script_gui_compiled=True,script_regression_passed=18,script_no_ai_compatible=True,script_ngtype_auto_parse=True,script_csharp_highlight=True)
             # New port editor must affect the compiled source, including array API keys.
             script_page.load_config(default_config());panel=script_page.variables
             panel.tables['输入'].item(2,1).setText('检测标签')
@@ -319,11 +447,15 @@ def verify_package(report_path):
             if panel.tables['输入'].rowCount()!=8 or panel.tables['输出'].rowCount()!=4:
                 raise RuntimeError('Frozen input/output groups differ')
             import zipfile,struct
-            server=b'<Root><ModuleBase><Module Index="9" Name="ShellModule" DisplayName="Script"/></ModuleBase><ProceduresInfo><ProcedureBase><Procedure Index="10001" DisplayName="Inspection"/></ProcedureBase><ProcedureInsideModules><Procedure Index="10001"><Inside Index="9"/></Procedure></ProcedureInsideModules></ProceduresInfo></Root>'
+            server=b'<Root><ModuleBase><Module Index="9" Name="ShellModule" DisplayName="Script"/><Module Index="13000" Name="GlobalVariableModule"/></ModuleBase><ProceduresInfo><ProcedureBase><Procedure Index="10001" DisplayName="Inspection"/></ProcedureBase><ProcedureInsideModules><Procedure Index="10001"><Inside Index="9"/></Procedure></ProcedureInsideModules></ProceduresInfo></Root>'
             payload=b''
             for field,direction,name,kind in ((b'DynamicInData','Input','aiResult','int'),(b'DynamicOutData','Output','NG_name','string')):
                 payload+=field+b'\0'*12+('<ParamRoot><Categorys><Category Name="'+direction+'"><Items><Filter Name="%'+name+'%" ValueType="'+kind+'"/></Items></Category></Categorys></ParamRoot>').encode()
-            frame=struct.pack('>II',7,1)+b'9-ShellModule.mdata'.ljust(512,b'\0')+struct.pack('>I',len(payload))+payload
+            categories=('<Root><VarItem Name="%Inspection_次品分类%" Type="string"><Value>接头-污点</Value>'
+                        '</VarItem><GroupInfo>分组0\v检测精度</GroupInfo></Root>').encode()
+            frame=struct.pack('>II',7,2)
+            for name,record in ((b'9-ShellModule.mdata',payload),(b'13000-GlobalVariableModule.mdata',categories)):
+                frame+=name.ljust(512,b'\0')+struct.pack('>I',len(record))+record
             sol_path=root/'TEST_ONLY.sol'
             with zipfile.ZipFile(sol_path,'w') as archive:
                 archive.writestr('SolutionFile/VmServer.xml',server);archive.writestr('SolutionFile/MoudleFrame',frame)
@@ -336,10 +468,23 @@ def verify_package(report_path):
                     or panel.isAncestorOf(panel.open_button) or not panel.selectors.isVisible()):
                 raise RuntimeError('SOL open/target/apply must stay in the main script workspace')
             report['script_sol_main_workflow']=True
+            script_page.apply_sol_module(panel.selected_module(),{})
+            script_page.stage_button.click()
+            if (script_page.ngtype_text.text()!='接头-污点' or not panel.flow.property('vtStaged')
+                    or not panel.module.property('vtStaged') or before!=sol_path.read_bytes()):
+                raise RuntimeError('Frozen SOL classification import or staging failed')
+            report['script_sol_stage']=True
             bridge=Path(__file__).resolve().parent/'vm_bridge/SolScriptHost.cs'
             if not bridge.is_file() or not hasattr(panel,'write_button'):raise RuntimeError('SOL SDK adapter or apply control missing')
             report['sol_apply_adapter_available']=True
             toolbox.select_page(3);camera_page=toolbox.camera
+            from camera_model import workflow_settings
+            initial=camera_page.settings()
+            if (initial.camera_model_id,initial.cycle_travel_mm,initial.exposure_us,initial.line_inverters)!=(
+                    'MV-CL024-91GM',500,20,{'Line0':True,'Line4':True}):
+                raise RuntimeError('Frozen camera worksite profile did not load')
+            report['camera_worksite_reference']=True
+            camera_page.load_settings(workflow_settings())
             camera_page.recalculate();metrics=camera_page.plan['metrics']
             if not metrics['frequency_pending'] or metrics['line_triggers_per_cycle'] is not None or not camera_page.plan['blocking']:
                 raise RuntimeError('Missing cycle measurement must leave automatic factors pending')
@@ -441,6 +586,35 @@ def verify_package(report_path):
             camera_page.load_settings(CameraSettings(kind='area',target_length_mm=120,frame_selector='FrameStart'))
             if any(n['key']=='PreDivider' for n in camera_page.plan['nodes']) or camera_page.controls['ppr'].isEnabled():
                 raise RuntimeError('Frozen area camera plan included line-scan encoder controls')
+            camera_page.load_settings(workflow_settings())
+            for key in ('area5mp','area5mp_color','area5mp_standard','area5mp_standard_color'):
+                camera_page.camera_type.setCurrentIndex(camera_page.camera_type.findData(key))
+                camera_page.controls['working_distance_mm'].setValue(200)
+                camera_page.controls['target_length_mm'].setValue(400)
+                camera_page.recalculate()
+                if not camera_page.plan['blocking']:
+                    raise RuntimeError('Oversize CS050 material must exceed fixed-distance field of view: '+key)
+                camera_page.controls['target_length_mm'].setValue(160)
+                camera_page.controls['target_width_mm'].setValue(200)
+                camera_page.recalculate()
+                area=camera_page.plan
+                if area['blocking'] or (area['metrics']['width'],area['metrics']['height'])!=(2448,2048):
+                    raise RuntimeError('Frozen CS050 full-frame plan failed: '+key)
+                selector='FrameBurstStart' if key.startswith('area5mp_standard') else 'FrameStart'
+                if (area['settings']['frame_selector'],area['settings']['frame_line'],area['settings']['exposure_us'])!=(selector,'Line0',45):
+                    raise RuntimeError('Frozen CS050 frame trigger or exposure did not initialize')
+                if any(n['key'] in ('LineDebouncerTimeNs','PreDivider','EncoderSourceA') for n in area['nodes']):
+                    raise RuntimeError('Frozen CS050 write plan included line-scan fields')
+            report['camera_cs050_v5']=True
+            for key,pixel_format in (('area5mp_standard_color','BayerGR8'),('area5mp_standard','Mono8')):
+                camera_page.camera_type.setCurrentIndex(camera_page.camera_type.findData(key))
+                camera_page.load_cs050_field_reference()
+                field_plan={(entry['selectors'].get('LineSelector'),entry['key']):entry['value']
+                            for entry in camera_page.plan['nodes']}
+                if (field_plan.get((None,'TriggerSource'))!='Software' or field_plan.get((None,'PixelFormat'))!=pixel_format
+                        or any(field_plan.get((line,'LineMode'))!='Strobe' or field_plan.get((line,'StrobeLineDuration'))!=20000
+                               for line in ('Line1','Line2'))):
+                    raise RuntimeError('Frozen CS050 field reference plan did not reproduce '+key)
             report.update(camera_page=True,camera_calculation=True,camera_area_plan=True,camera_write_guard=True)
             if camera_page.form_tabs.isTabVisible(camera_page.basic_tab_count) or not camera_page.tabs.isHidden() or not camera_page.devices_bar.isHidden():
                 raise RuntimeError('Frozen camera default view did not hide advanced details')

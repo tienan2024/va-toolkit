@@ -1,6 +1,78 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+if exist "release\7.19.18\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.18\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.10\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.10\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.9\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.9\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.8\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.8\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.7\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.7\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.6\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.6\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.5\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.5\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.4\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.4\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.3\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.3\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.2\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.2\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.1\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.1\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.19.0\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.19.0\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.18.9\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.18.9\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.18.8\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.18.8\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.18.7\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.18.7\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.18.6\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.18.6\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.18.5\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.18.5\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.18.4\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.18.4\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
 if exist "release\7.18.3\VTStudioToolbox\VTStudioToolbox.exe" (
   start "" "release\7.18.3\VTStudioToolbox\VTStudioToolbox.exe"
   exit /b

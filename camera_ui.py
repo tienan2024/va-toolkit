@@ -3,25 +3,28 @@ from dataclasses import asdict,replace
 import json
 from pathlib import Path
 from PySide6.QtCore import Qt,QThread,Signal,QTimer,QRectF,QSize
-from PySide6.QtGui import QPainter,QColor,QPen,QPixmap,QIcon,QPainterPath
+from PySide6.QtGui import QAction,QPainter,QColor,QPen,QPixmap,QIcon,QPainterPath,QFont
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
     QPushButton,QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QCheckBox,QTabWidget,
     QSplitter,QScrollArea,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,
     QPlainTextEdit,QFileDialog,QProgressBar,QMenu,QGridLayout,QSizePolicy,QToolButton,QAbstractSpinBox,QLayout,QFrame,QMessageBox)
 from styled_controls import make_combo,style_control
-from camera_model import CameraSettings,CameraError,calculate,config_dict,settings_from_dict,import_mfs_text,fingerprint,workflow_settings
+from theme import DEFAULT_THEME, theme_color, widget_theme
+from camera_model import CameraSettings,CameraError,calculate,config_dict,settings_from_dict,import_mfs_text,fingerprint,reference_settings
 from camera_sdk import discover_mvs,enumerate_cameras
-from camera_transaction import inspect_camera,preview_camera,write_camera
-from camera_options import PRESETS,FIELD_LABELS,LABELS,option_label,model_identity,model_preset
+from camera_transaction import inspect_camera,preview_camera,write_camera,read_camera_io
+from camera_options import PRESETS,FIELD_LABELS,LABELS,option_label,model_identity,model_preset,preferred_frame_selector
 from camera_constraints import resolve_fixed_values,within_precision
-from camera_presets import CameraPresetStore,model_key
+from camera_presets import CameraPresetStore,defaults as preset_defaults,model_key
 from camera_snapshot import compare_presets,device_preset_metadata,PAGE_NAMES
 
+PIXEL_FORMATS=('','Mono8','BayerRG8','BayerGR8','RGB8Packed','BGR8Packed')
 
-def value_lock_icon(locked):
+
+def value_lock_icon(locked, theme_key=DEFAULT_THEME):
     image=QPixmap(20,20);image.fill(Qt.GlobalColor.transparent)
     painter=QPainter(image);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor('#b5531c' if locked else '#526377'),1.6))
+    painter.setPen(QPen(QColor(theme_color('#5842b6', theme_key) if locked else '#526377'),1.6))
     painter.setBrush(Qt.BrushStyle.NoBrush);painter.drawRoundedRect(QRectF(4.5,9,11,8),1.5,1.5)
     path=QPainterPath();path.moveTo(7,9);path.lineTo(7,6)
     path.cubicTo(7,1.5,14,1.5,14,6);path.lineTo(14,9 if locked else 6)
@@ -37,6 +40,12 @@ class CameraJob(QThread):
     def __init__(self,action,payload,sdk,parent):super().__init__(parent);self.action=action;self.payload=payload;self.sdk=sdk
     def run(self):
         from diagnostic_log import event,exception
+        if self.action=='io':
+            try:
+                self.result.emit(self.action,read_camera_io(self.payload['uid'],self.sdk))
+            except Exception as exc:
+                self.failed.emit(str(exc),None)
+            return
         event('camera','job_started',action=self.action)
         try:
             if self.action=='scan':data=enumerate_cameras(self.sdk)
@@ -51,26 +60,94 @@ class CameraJob(QThread):
             exception('camera','job_failed',exc,action=self.action);self.failed.emit(str(exc),getattr(exc,'report',None))
 
 
+class LineLamp(QWidget):
+    def __init__(self, level):
+        super().__init__()
+        self.level=level
+        self.setFixedSize(12,12)
+
+    def paintEvent(self,event):
+        painter=QPainter(self)
+        color=theme_color('#5842b6',widget_theme(self)) if self.level is True else '#72869f'
+        if self.level is None:
+            painter.setPen(QColor('#a2b0bf'))
+            painter.drawRect(self.rect().adjusted(1,1,-2,-2))
+        else:
+            painter.fillRect(self.rect().adjusted(1,1,-1,-1),QColor(color))
+
+
 class FramePreview(QWidget):
     """Physical coverage illustration, not a simulated captured image."""
     def __init__(self):
-        super().__init__();self.plan=None;self.setMinimumHeight(160);self.setMaximumHeight(270)
+        super().__init__()
+        self.plan = None
+        self.setFixedHeight(148)
+        self.setAccessibleName('取图尺寸与材料覆盖示意')
+        self.setToolTip('材料居中仅用于示意，实际位置以原图为准。')
 
-    def paintEvent(self,event):
-        if not self.plan:return
-        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        s=self.plan['settings'];m=self.plan['metrics'];w=m['width']*m['x_mm_per_px'];h=m['height']*m['y_mm_per_px']
-        scale=min((self.width()-70)/max(w,s['target_width_mm']),(self.height()-44)/max(h,s['target_length_mm']))
-        rect=QRectF((self.width()-w*scale)/2,24,w*scale,h*scale)
-        p.setPen(QPen(QColor('#c8d1dd'),1));p.setBrush(QColor('#e8eef4'));p.drawRect(rect)
-        product=QRectF(rect.center().x()-s['target_width_mm']*scale/2,rect.center().y()-s['target_length_mm']*scale/2,s['target_width_mm']*scale,s['target_length_mm']*scale)
-        p.setBrush(QColor('#f5e4d8'));p.setPen(QPen(QColor('#b5531c'),1));p.drawRect(product)
-        p.setPen(QColor('#263548'))
-        text='材料\nW '+format(s['target_width_mm'],'.6g')+' mm\nL '+format(s['target_length_mm'],'.6g')+' mm'
-        label=QRectF(product.right()+8,product.center().y()-35,150,80) if product.width()<140 else product
-        p.drawText(label,Qt.AlignmentFlag.AlignCenter,text)
-        p.setPen(QColor('#526377'));p.drawText(QRectF(0,0,self.width(),20),Qt.AlignmentFlag.AlignCenter,'居中示意 · 产品前后位置由下位机相位决定')
-        p.end()
+    def paintEvent(self, event):
+        if not self.plan:
+            return
+        settings = self.plan['settings']
+        metrics = self.plan['metrics']
+        width, height = metrics['width'], metrics['height']
+        coverage_w = width * metrics['x_mm_per_px']
+        coverage_h = height * metrics['y_mm_per_px']
+        material_w, material_h = settings['target_width_mm'], settings['target_length_mm']
+        theme_key = widget_theme(self)
+        def color(value):
+            return QColor(theme_color(value, theme_key))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color('#242637'))
+        painter.drawRoundedRect(QRectF(self.rect()), 10, 10)
+
+        reading_width = min(self.width() * .56, 365)
+        alignment = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        painter.setPen(color('#d5d1ee'))
+        painter.drawText(QRectF(18, 12, reading_width-24, 21), alignment, '规划取图 · px')
+        font = QFont(self.font())
+        font.setPixelSize(32)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        reading = f'{width} × {height}'
+        while painter.fontMetrics().horizontalAdvance(reading) > reading_width-26 and font.pixelSize() > 14:
+            font.setPixelSize(font.pixelSize()-1)
+            painter.setFont(font)
+        painter.setPen(QColor('#ffffff'))
+        painter.drawText(QRectF(17, 34, reading_width-20, 44), alignment, reading)
+        painter.setFont(self.font())
+        if self.height() >= 128:
+            painter.setPen(color('#d6d6e3'))
+            painter.drawText(QRectF(18, 82, reading_width-22, 20), alignment,
+                             f'覆盖  {coverage_w:.2f} × {coverage_h:.2f} mm')
+            painter.setPen(color('#92e9d0'))
+            painter.drawText(QRectF(18, 106, reading_width-22, 20), alignment,
+                             f'材料  {material_w:g} × {material_h:g} mm')
+
+        plot = QRectF(reading_width+4, 10, max(1,self.width()-reading_width-18), self.height()-36)
+        painter.save()
+        painter.setClipRect(plot)
+        painter.setPen(QPen(color('#3d4053'), 1))
+        for x in range(int(plot.left()), int(plot.right()), 16):
+            painter.drawLine(x, int(plot.top()), x, int(plot.bottom()))
+        for y in range(int(plot.top()), int(plot.bottom()), 16):
+            painter.drawLine(int(plot.left()), y, int(plot.right()), y)
+        scale = min(plot.width() / max(coverage_w, material_w), plot.height() / max(coverage_h, material_h)) * .86
+        for physical_w,physical_h,stroke,fill in (
+                (coverage_w, coverage_h, '#edeaff', '#36394e'),
+                (material_w, material_h, '#92e9d0', '#376c69')):
+            box = QRectF(0, 0, physical_w*scale, physical_h*scale)
+            box.moveCenter(plot.center())
+            painter.setPen(QPen(color(stroke), 1.5))
+            painter.setBrush(color(fill))
+            painter.drawRect(box)
+        painter.restore()
+        painter.setPen(color('#d5d1ee'))
+        painter.drawText(QRectF(plot.left(),plot.bottom()+2,plot.width(),20), Qt.AlignmentFlag.AlignCenter,
+                         '画面与材料 · 居中示意')
+        painter.end()
 
 
 class PropertyForm:
@@ -79,7 +156,7 @@ class PropertyForm:
         self.table=page.table(['参数','设置值','单位']);self.rows={};self.spanned_rows={}
         self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Fixed);self.table.setColumnWidth(0,126)
         self.table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Fixed);self.table.setColumnWidth(2,70)
-        widget=QWidget();layout=QVBoxLayout(widget);layout.setContentsMargins(8,10,8,10);layout.addWidget(self.table);layout.addStretch()
+        widget=QWidget();widget.setObjectName('CameraForm');layout=QVBoxLayout(widget);layout.setContentsMargins(8,10,8,10);layout.addWidget(self.table);layout.addStretch()
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(widget)
         page.form_tabs.addTab(scroll,title);page.property_forms.append(self)
 
@@ -114,7 +191,7 @@ class ConditionForm:
     """Working-condition editors; reuse the existing typed controls and signals."""
     def __init__(self,page,title):
         self.page=page;self.entries=[];self.rows={};self.order=[]
-        self.widget=QWidget();self.grid=QGridLayout(self.widget)
+        self.widget=QWidget();self.widget.setObjectName('CameraForm');self.grid=QGridLayout(self.widget)
         self.grid.setContentsMargins(12,14,12,14)
         self.grid.setHorizontalSpacing(14);self.grid.setVerticalSpacing(14)
         self.grid.setColumnStretch(0,1);self.grid.setColumnStretch(1,1)
@@ -124,7 +201,8 @@ class ConditionForm:
         page.form_tabs.addTab(self.scroll,title);page.input_forms.append(self)
 
     def addRow(self,caption,widget=None):
-        cell=QWidget(self.widget);layout=QVBoxLayout(cell);layout.setContentsMargins(0,0,0,0);layout.setSpacing(6)
+        cell=QWidget(self.widget);cell.setObjectName('CameraFormCell')
+        layout=QVBoxLayout(cell);layout.setContentsMargins(0,0,0,0);layout.setSpacing(6)
         if widget is None:
             widget=caption;caption=None
         if caption is not None:
@@ -186,32 +264,48 @@ class ConditionForm:
 
 
 class CameraPage(QWidget):
+    io_finished=Signal()
     def __init__(self):
         super().__init__();self.setObjectName('CameraPage')
         self.worker=None;self.preview=None;self.last_report=None;self.geometry=None;self.plan=None;self._loading=False
         self.controls={};self.labels={};self.field_forms={};self.field_titles={};self.property_forms=[];self.input_forms=[];self._input_fit_pending=False;self.language='zh';self.output_caps={}
         self.fixed_values={};self.lock_buttons={}
+        self.reference_config=reference_settings()
+        self.line_inverters={};self.line_read_at=None
+        self.frame_choices=None;self.pixel_choices=None
+        self.io_worker=None;self.queued_job=None;self.io_error=''
+        self.io_timer=QTimer(self);self.io_timer.setSingleShot(True)
+        self.io_timer.timeout.connect(self.poll_io)
         self.preset_store=CameraPresetStore();self.page_preset_controls={};self.preset_rename_buttons={}
         self._preset_model=None;self.preset_selections={};self.snapshot=None;self.device_records={}
         self.sdk=discover_mvs();root=QVBoxLayout(self);root.setContentsMargins(0,0,0,0);root.setSpacing(10)
-        tools=QHBoxLayout();tools.addStretch()
+        devices=QFrame();devices.setObjectName('CameraDevices')
+        device_layout=QVBoxLayout(devices);device_layout.setContentsMargins(12,8,12,8);device_layout.setSpacing(8)
+        tools=QHBoxLayout();tools.setSpacing(8)
+        device_title=QLabel('相机设备');device_title.setObjectName('CameraSection');tools.addWidget(device_title)
+        self.device_status=QLabel('尚未读取设备');self.device_status.setObjectName('CameraStatus');self.device_status.setWordWrap(True)
+        tools.addWidget(self.device_status,1)
         self.language_box=self.styled_combo();self.language_box.addItem('中文','zh');self.language_box.addItem('English','en')
         tools.addWidget(self.language_box)
         self.connection_button=self.button('设备连接',lambda:None,tools);self.connection_button.setCheckable(True)
         self.files_button=self.button('配置与文件',lambda:None,tools);menu=QMenu(self.files_button)
         for title,action in [('打开配置',self.open_config),('保存配置',self.save_config),('读取 MFS',self.open_mfs),('设置 MVS 目录',self.choose_sdk)]:menu.addAction(title,action)
+        reference_action=QAction('载入 2K 黑白工位配置',menu)
+        reference_action.triggered.connect(self.load_reference_config)
+        menu.insertAction(menu.actions()[0],reference_action)
+        menu.insertAction(menu.actions()[1],QAction('载入 CS050 现场配置',menu,triggered=self.load_cs050_field_reference))
         menu.addAction('导入 MFA 到设备用户集1…',self.open_mfa)
-        self.files_button.setMenu(menu);root.addLayout(tools)
-        for widget in (self.language_box,self.connection_button,self.files_button):widget.setFixedSize(152,36)
-        self.devices_bar=QWidget();bar=QHBoxLayout(self.devices_bar);bar.setContentsMargins(0,0,0,0)
+        self.files_button.setMenu(menu);device_layout.addLayout(tools)
+        self.language_box.setProperty('vtRegularHeight',True)
+        for widget in (self.language_box,self.connection_button,self.files_button):widget.setFixedSize(114,36)
+        self.devices_bar=QWidget();self.devices_bar.setObjectName('CameraDeviceRow');bar=QHBoxLayout(self.devices_bar);bar.setContentsMargins(0,0,0,0)
         self.device=self.styled_combo();self.device.addItem('尚未枚举相机',None);bar.addWidget(self.device,1)
         self.scan_button=self.button('枚举相机',lambda:self.start_job('scan'),bar)
         self.inspect_button=self.button('读取并对比',lambda:self.start_job('inspect'),bar)
-        root.addWidget(self.devices_bar);self.devices_bar.hide()
-        self.device_status=QLabel('尚未读取设备');self.device_status.setObjectName('Subtle');self.device_status.setWordWrap(True)
-        root.addWidget(self.device_status)
+        tools.insertWidget(2,self.devices_bar,4);self.devices_bar.hide()
+        root.addWidget(devices)
         split=QSplitter(Qt.Orientation.Horizontal);root.addWidget(split,1)
-        self.form_panel=QWidget();left=QVBoxLayout(self.form_panel);left.setContentsMargins(0,0,10,0);left.setSpacing(8)
+        self.form_panel=QWidget();left=QVBoxLayout(self.form_panel);left.setContentsMargins(0,0,6,0);left.setSpacing(8)
         self.camera_type=self.styled_combo()
         for key,preset in PRESETS.items():self.camera_type.addItem(preset['zh'],key)
         self.camera_type.addItem('自定义 / 已连接设备','custom')
@@ -220,6 +314,7 @@ class CameraPage(QWidget):
         station=ConditionForm(self,'材料与视野');self.parameter_form=station
         encoder=ConditionForm(self,'编码器与图高');trigger=self.form_tab('采集触发')
         io=PropertyForm(self,'数字 IO');self.io_table=io.table
+        self.io_page=self.form_tabs.widget(self.form_tabs.count()-1)
         calibration=self.form_tab('专业标定');image=self.form_tab('成像')
         for page,form in zip(('material','encoder','trigger','io','calibration','imaging'),(station,encoder,trigger,io,calibration,image)):
             self.add_page_presets(form,page)
@@ -249,7 +344,9 @@ class CameraPage(QWidget):
         self.controls['x_mm_per_px'].setToolTip('线扫为横向光学精度；纵向由工位Y标定决定。镜头参数为近似估算。')
         self.number(station,'image_horizontal_margin_mm','左右总留边 / mm',0,100000,3)
         self.number(station,'image_vertical_margin_mm','前后总留白 / mm',0,100000,3)
+        self.check(trigger,'frame_trigger_enabled','启用帧触发')
         self.frame_trigger_group=self.trigger_group(trigger,'frame_line','帧触发','Line3')
+        self.number(trigger,'frame_delay_us','帧触发延时 / μs',-1,100000000,3,special='保持现状')
         self.line_trigger_group=QWidget();line_layout=QVBoxLayout(self.line_trigger_group);line_layout.setContentsMargins(0,6,0,10);line_layout.setSpacing(8)
         self.line_trigger_title=QLabel('行触发');self.line_trigger_title.setStyleSheet('font-weight:600;');line_layout.addWidget(self.line_trigger_title)
         self.line_trigger_source=self.styled_combo()
@@ -304,20 +401,28 @@ class CameraPage(QWidget):
         self.combo(io,'output_mode','输出模式',[('频闪','Strobe'),('输出','Output')])
         self.check(io,'strobe_enable','启用频闪')
         self.integer(io,'strobe_duration_us','输出 2 脉宽 / μs',0,100000000)
-        self.io_capabilities=self.table(['线路','当前模式','访问','支持模式'])
-        self.io_capabilities.setFixedHeight(175);self.io_capabilities.hide()
-        io.table.parentWidget().layout().insertWidget(1,self.io_capabilities)
+        self.integer(io,'strobe_delay_us','频闪延时 / μs',-1,100000000,special='保持现状')
+        self.integer(io,'strobe_pre_delay_us','频闪提前量 / μs',-1,100000000,special='保持现状')
+        self.build_line_panel(io)
         self.text(image,'device_name','相机名称 DeviceUserID')
         self.number(image,'exposure_us','曝光 / μs',.01,100000000,3)
         self.number(image,'gain','增益 Gain',0,10000,4)
         self.combo(image,'compression','HB 压缩',[('保持现状',''),('关闭','Off'),('HB','HB')])
         self.integer(image,'digital_shift','数字位移',-1,32,special='保持现状')
         self.text(image,'preamp_gain','前置增益（空=保持）')
-        self.combo(image,'pixel_format','像素格式',[('保持现状',''),('Mono8','Mono8'),('BayerRG8','BayerRG8'),('RGB8Packed','RGB8Packed'),('BGR8Packed','BGR8Packed')],editable=False)
+        self.combo(image,'pixel_format','像素格式',[(value or '保持现状',value) for value in PIXEL_FORMATS],editable=False)
         self.check(image,'reverse_x','水平翻转')
         self.number(image,'black_level','黑电平（-1=保持）',-1,65535,2)
         self.integer(image,'width_override','Width / px',0,65536,special='自动计算')
         self.integer(encoder,'height_override','取图高度 / 行',0,1000000,special='自动建议')
+        self.area_roi_height=QSpinBox()
+        self.area_roi_height.setRange(0,1000000)
+        self.area_roi_height.setSpecialValueText('全幅')
+        self.area_roi_height.setSuffix(' px')
+        self.area_height_label=QLabel('ROI 高度')
+        self.area_roi_height.valueChanged.connect(self.controls['height_override'].setValue)
+        self.controls['height_override'].valueChanged.connect(self.area_roi_height.setValue)
+        image.addRow(self.area_height_label,self.area_roi_height)
         self.integer(encoder,'cycle_idle_lines','最少周期空档 / 行',1,1000000)
         self.integer(calibration,'height_rounding','图高取整步长 / 行',1,100000)
         self.number(encoder,'cycle_travel_mm','每周期实际走料 / mm',0,1000000,6,special='请填写实测距离')
@@ -342,22 +447,27 @@ class CameraPage(QWidget):
         self.language_box.currentIndexChanged.connect(self.language_changed)
         split.addWidget(self.form_panel)
         self.result_tabs=QTabWidget();split.addWidget(self.result_tabs)
-        right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(8,0,0,0);right_layout.setSpacing(10)
+        right=QWidget();right.setObjectName('CameraResults');right_layout=QVBoxLayout(right);right_layout.setContentsMargins(12,10,12,10);right_layout.setSpacing(8)
         right_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        self.metrics=self.table(['计算项','结果','单位']);self.metrics.setFixedHeight(204);right_layout.addWidget(self.metrics)
+        self.frame_preview=FramePreview();right_layout.addWidget(self.frame_preview)
+        self.metrics=self.table(['计算项','结果','单位']);self.metrics.setObjectName('CameraMetrics')
+        self.metrics.setShowGrid(False);self.metrics.verticalHeader().setDefaultSectionSize(28)
+        header=self.metrics.horizontalHeader();header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(2,QHeaderView.ResizeMode.Fixed);self.metrics.setColumnWidth(2,74)
+        self.metrics.setFixedHeight(204);right_layout.addWidget(self.metrics)
         self.optics_summary=QLabel();self.optics_summary.setWordWrap(True);self.optics_summary.setObjectName('Subtle');right_layout.addWidget(self.optics_summary)
-        self.frame_preview=FramePreview();right_layout.addWidget(self.frame_preview,1)
         self.summary=QLabel();self.summary.setWordWrap(True);self.summary.setObjectName('Subtle');right_layout.addWidget(self.summary)
-        self.result_space=QWidget();right_layout.addWidget(self.result_space,1)
         self.details_button=self.button('查看参数明细',lambda:None,right_layout);self.details_button.setCheckable(True)
+        self.details_button.setObjectName('CameraDetails')
+        self.result_space=QWidget();self.result_space.setObjectName('CameraResults');right_layout.addWidget(self.result_space,1)
         self.tabs=QTabWidget();right_layout.addWidget(self.tabs,1);self.tabs.hide();self.details_button.toggled.connect(self.toggle_details)
         self.node_table=self.table(['选择器 / 上下文','节点','计划值']);self.tabs.addTab(self.node_table,'节点计划')
-        diff_page=QWidget();diff_layout=QVBoxLayout(diff_page);diff_layout.setContentsMargins(10,10,10,10)
+        diff_page=QWidget();diff_page.setObjectName('CameraReview');diff_layout=QVBoxLayout(diff_page);diff_layout.setContentsMargins(12,12,12,12)
         filters=QHBoxLayout();self.diff_scope=self.styled_combo();self.diff_scope.addItem('当前参数页',False);self.diff_scope.addItem('全部参数',True);filters.addWidget(self.diff_scope)
         self.diff_only=QCheckBox('仅看差异');filters.addWidget(self.diff_only);filters.addStretch();diff_layout.addLayout(filters)
         self.diff_summary=QLabel('选择设备后点击“读取并对比”。');self.diff_summary.setWordWrap(True);diff_layout.addWidget(self.diff_summary)
         self.preset_table=self.table(['参数 / 上下文','设备当前值','所选预设值','状态']);diff_layout.addWidget(self.preset_table,1)
-        plan_page=QWidget();plan_layout=QVBoxLayout(plan_page);plan_layout.setContentsMargins(10,10,10,10)
+        plan_page=QWidget();plan_page.setObjectName('CameraReview');plan_layout=QVBoxLayout(plan_page);plan_layout.setContentsMargins(12,12,12,12)
         self.write_status=QLabel('先读取设备，再校验当前设置的计算结果。');self.write_status.setWordWrap(True);plan_layout.addWidget(self.write_status)
         self.compare_table=self.table(['上下文 / 节点','设备当前值','计算后待写值','校验结果']);plan_layout.addWidget(self.compare_table,1)
         self.log=QPlainTextEdit();self.log.setReadOnly(True)
@@ -368,7 +478,8 @@ class CameraPage(QWidget):
         self.result_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.result_scroll.setWidget(right)
         self.result_tabs.addTab(self.result_scroll,'计算结果');self.result_tabs.addTab(diff_page,'预设对比');self.result_tabs.addTab(plan_page,'写入计划');self.result_tabs.addTab(self.log,'执行记录')
         split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([455,705])
-        self.device_actions=QWidget();actions=QHBoxLayout(self.device_actions);actions.setContentsMargins(0,0,0,0)
+        self.device_actions=QFrame();self.device_actions.setObjectName('CameraActions')
+        actions=QHBoxLayout(self.device_actions);actions.setContentsMargins(10,7,10,7);actions.setSpacing(8)
         self.export_button=self.button('保存记录',self.export_report,actions);actions.addStretch()
         self.compare_button=self.button('校验并生成写入计划',lambda:self.start_job('compare'),actions)
         self.write_button=self.button('写入相机并保存',self.start_write,actions);self.write_button.setObjectName('Primary');root.addWidget(self.device_actions)
@@ -377,7 +488,7 @@ class CameraPage(QWidget):
         self.message=QLabel();self.message.setObjectName('Message');self.message.setWordWrap(True);self.message.setTextFormat(Qt.TextFormat.PlainText);root.addWidget(self.message)
         self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.timeout.connect(self.recalculate)
         self.device.currentIndexChanged.connect(self.device_changed)
-        self.load_settings(workflow_settings());self.notify('按材料尺寸规划；实际无拉伸需用原始产品图或周期走料标定。')
+        self.load_settings(self.reference_config);self.notify('已载入 MV-CL024-91GM 工位配置。')
         self.refresh_preset_comparison();self.connection_button.setChecked(True)
         if self.preset_store.load_error:self.notify('预设文件读取失败，暂用本机型基础配置：'+self.preset_store.load_error,True)
         elif self.preset_store.load_notice:self.notify(self.preset_store.load_notice)
@@ -387,7 +498,7 @@ class CameraPage(QWidget):
         result=QPushButton(text);result.clicked.connect(slot);layout.addWidget(result);return result
 
     def add_page_presets(self,form,page):
-        bar=QWidget();layout=QVBoxLayout(bar);layout.setContentsMargins(0,0,0,0);layout.setSpacing(8)
+        bar=QWidget();bar.setObjectName('CameraFormCell');layout=QVBoxLayout(bar);layout.setContentsMargins(0,0,0,0);layout.setSpacing(8)
         choice=self.styled_combo();choice.setProperty('vtRegularHeight',True)
         for slot in range(2):choice.addItem('',slot)
         choice.setAccessibleName(PAGE_NAMES[page]+'预设');layout.addWidget(choice)
@@ -434,10 +545,11 @@ class CameraPage(QWidget):
             slot=self.page_preset_controls[page][0].currentIndex();before=self.settings(validate=False)
             model=self.preset_model();values=self.preset_store.values(page,slot,model)
             if not values:self.notify('本机型尚无'+PAGE_NAMES[page]+'预设内容，请先配置并保存当前页。');return
+            if page=='io':values.setdefault('line_inverters',{})
             settings=self.match_device_settings(replace(before,**values))
             if page=='imaging' and settings.width_override+settings.offset_x>settings.sensor_width:
                 raise CameraError('本页预设ROI超出当前相机宽度，请调整后保存为该机型预设。')
-            if (settings.kind,settings.sensor_width,settings.camera_model_id)!=(before.kind,before.sensor_width,before.camera_model_id):self.geometry=None;self.output_caps={}
+            if (settings.kind,settings.sensor_width,settings.camera_model_id)!=(before.kind,before.sensor_width,before.camera_model_id):self.geometry=None;self.output_caps={};self.line_read_at=None
             self.load_settings(settings,preserve_locks=page!='material')
             if self.plan is None:return
             self.notify('已载入 '+self.preset_store.label(page,slot,model)+'。'+('；'.join(self.plan['blocking']) if self.plan and self.plan['blocking'] else '可继续调整并生成写入计划。'))
@@ -474,6 +586,7 @@ class CameraPage(QWidget):
         values=[]
         for r in rows:
             name=FIELD_LABELS.get(r['field'],r['field']) if self.language=='en' else self.field_titles.get(r['field'],r['field']).split(' / ')[0]
+            if r['field']=='line_inverters' and self.language!='en':name='线路反转'
             if r['entry'] and r['entry']['selectors']:name+=' · '+','.join(str(v) for v in r['entry']['selectors'].values())
             values.append([name,display(r['before']),display(r['value']),r['status']])
         self.fill(self.preset_table,values)
@@ -510,7 +623,29 @@ class CameraPage(QWidget):
         if geometry.get('sensor_width'):values['sensor_width']=geometry['sensor_width']
         if values.get('kind',settings.kind)=='area' and geometry.get('sensor_height'):values['sensor_height']=geometry['sensor_height']
         kind=values.get('kind',settings.kind)
-        if kind!=settings.kind or changed:values['frame_selector']='FrameBurstStart' if kind=='line' else 'FrameStart'
+        if kind=='area' and settings.kind!='area' and settings.framing_source!='legacy':
+            values['framing_source']='distance'
+        if kind!=settings.kind or changed or matched and 'frame_selector' in matched:
+            values['frame_selector']=preferred_frame_selector(model,kind)
+        previous=model_preset(settings.camera_model_id) or {}
+        paired=kind==settings.kind=='area' and previous.get('field_reference') and (matched or {}).get('field_reference')
+        if changed and matched and matched.get('field_reference'):
+            values['pixel_format']=matched['field_pixel_format']
+        if changed and not paired:
+            values.update(line_inverters={},frame_trigger_enabled=True,frame_delay_us=-1,
+                          strobe_delay_us=-1,strobe_pre_delay_us=-1)
+            if kind=='area' and settings.kind=='area' and (previous.get('strobe_outputs') or (matched or {}).get('strobe_outputs')):
+                values.update(frame_line='Line0',output0_enabled=False,output4_enabled=False,
+                              output_mode='Strobe' if (matched or {}).get('strobe_outputs') else 'Output')
+            if model_identity(settings.camera_model_id)==model_identity(self.reference_config.camera_model_id):
+                values.update(output0_source='ExposureStartActive',output4_enabled=False)
+                if kind=='area':values['output0_enabled']=False
+        if matched and kind=='area' and settings.kind!='area' and 'frame_inputs' in matched:
+            values.update(frame_line='Line0',input_format='',width_override=0,height_override=0,
+                          offset_x=0,offset_y=0,centered_x=True,output0_enabled=False,
+                          output4_enabled=False,output0_line='Line1',output4_line='Line2',
+                          output_mode='Strobe' if matched.get('strobe_outputs') else 'Output',line_inverters={},exposure_us=matched['reference_exposure_us'],
+                          pixel_format=matched.get('field_pixel_format','' if matched['color'] else 'Mono8'))
         for key,value in values.items():
             # Material/distance locks remain; a previous sensor/lens cannot pin another device.
             if key in self.fixed_values and self.fixed_values[key]!=value:
@@ -531,7 +666,7 @@ class CameraPage(QWidget):
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch);return table
 
     def form_tab(self,title):
-        widget=QWidget();form=QFormLayout(widget);form.setContentsMargins(10,12,12,12);form.setVerticalSpacing(10)
+        widget=QWidget();widget.setObjectName('CameraForm');form=QFormLayout(widget);form.setContentsMargins(10,12,12,12);form.setVerticalSpacing(10)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(widget);self.form_tabs.addTab(scroll,title);return form
@@ -550,10 +685,7 @@ class CameraPage(QWidget):
         row=QHBoxLayout(wrapper);row.setContentsMargins(0,0,0,0);row.setSpacing(0)
         row.addWidget(editor,1)
         button=QToolButton();button.setCheckable(True);button.setFixedSize(34,36);button.setIconSize(QSize(20,20))
-        button.setStyleSheet('QToolButton {background:#f5f7fa; border:1px solid #c8d1dd; border-left:0;'
-                            'border-top-right-radius:7px; border-bottom-right-radius:7px;}'
-                            'QToolButton:hover {background:#e8eef4;} QToolButton:checked {background:#fff0e4;}'
-                            'QToolButton:focus {border-color:#b5531c;}')
+        button.setObjectName('ValueLock')
         self.lock_buttons[key]=button;row.addWidget(button)
         button.toggled.connect(lambda checked,key=key:self.toggle_value_lock(key,checked))
         button.setIcon(value_lock_icon(False))
@@ -565,7 +697,7 @@ class CameraPage(QWidget):
             editor.setReadOnly(locked)
             if editor.property('vtValueLocked')!=locked:
                 editor.setProperty('vtValueLocked',locked);editor.style().unpolish(editor);editor.style().polish(editor)
-            button.setIcon(value_lock_icon(locked))
+            button.setIcon(value_lock_icon(locked, widget_theme(self)))
             name=FIELD_LABELS.get(key,key) if self.language=='en' else self.field_titles[key].split(' / ')[0]
             text=(('Unlock ' if locked else 'Fix ')+name) if self.language=='en' else (('解除固定：' if locked else '固定数值：')+name)
             button.setToolTip(text);button.setAccessibleName(text)
@@ -636,13 +768,25 @@ class CameraPage(QWidget):
         if self.connected_device():self.sync_preset();return
         preset=PRESETS.get(self.camera_type.currentData())
         if not preset:
-            s=self.settings(validate=False);s.camera_model_id='';self.load_settings(s,preserve_locks=True);return
+            s=self.settings(validate=False)
+            if model_identity(s.camera_model_id)==model_identity(self.reference_config.camera_model_id):
+                s.output0_source='ExposureStartActive';s.output4_enabled=False;s.line_inverters={}
+            s.camera_model_id='';self.load_settings(s,preserve_locks=True);return
         s=self.settings(validate=False)
-        if s.framing_source!='legacy':s.framing_source='material'
+        self.pixel_choices=None
+        previous=model_preset(s.camera_model_id) or {}
+        if s.kind=='area' and previous.get('field_reference') and preset.get('field_reference'):
+            self.load_settings(replace(s,camera_model_id=preset['model'],pixel_format=preset['field_pixel_format']),preserve_locks=True)
+            return
+        s.line_inverters={}
+        if s.framing_source!='legacy':s.framing_source='distance' if preset['kind']=='area' else 'material'
         for key in ('kind','sensor_width','sensor_height','pixel_pitch_um'):setattr(s,key,preset[key])
-        s.camera_model_id=preset['model'];s.focal_length_mm=preset['focal_length_mm'];s.pixel_format='Mono8' if not preset['color'] else ''
+        s.camera_model_id=preset['model'];s.focal_length_mm=preset['focal_length_mm']
+        s.pixel_format=preset.get('field_pixel_format','' if preset['color'] else 'Mono8')
         s.width_override=s.height_override=0;s.centered_x=True;s.offset_x=s.offset_y=0
-        s.frame_selector='FrameBurstStart' if s.kind=='line' else 'FrameStart'
+        s.frame_selector=preferred_frame_selector(s.camera_model_id,s.kind)
+        s.frame_trigger_enabled=True
+        s.frame_delay_us=s.strobe_delay_us=s.strobe_pre_delay_us=-1
         s.frame_line='Line3' if s.kind=='line' else 'Line0';s.frame_edge='RisingEdge'
         if s.kind=='line':
             s.encoder_line='Line1';s.line_edge='FallingEdge';s.input_format='Differential'
@@ -652,12 +796,15 @@ class CameraPage(QWidget):
             s.output0_enabled=True;s.output0_line='Line0';s.output0_source='ExposureStartActive'
             s.output4_enabled=False;s.output4_line='Line4';s.output4_source='SoftTriggerActive'
         else:
-            s.input_format='';s.output0_enabled=False;s.output4_enabled=False;s.pixel_format='';s.compression=''
+            s.input_format='';s.output0_enabled=False;s.output4_enabled=False;s.compression=''
+            s.output0_line='Line1';s.output4_line='Line2';s.output_mode='Strobe' if preset.get('strobe_outputs') else 'Output'
+            if s.exposure_us<preset['reference_exposure_us']:
+                s.exposure_us=preset['reference_exposure_us']
         for key,value in self.fixed_values.items():
             if not within_precision(key,getattr(s,key),value,{key:self.controls[key].decimals()}):
                 self.sync_preset();self.preview=None;self.update_actions()
                 self.notify('新相机参数与固定值冲突，请先解除'+self.field_titles[key].split(' / ')[0]+'锁定。',True);return
-        self.geometry=None;self.output_caps={};self.load_settings(s,preserve_locks=True)
+        self.geometry=None;self.output_caps={};self.line_read_at=None;self.load_settings(s,preserve_locks=True)
 
     def sync_preset(self):
         kind=self.controls['kind'].currentData();width=self.controls['sensor_width'].value();height=self.controls['sensor_height'].value()
@@ -689,6 +836,8 @@ class CameraPage(QWidget):
 
     def translate_options(self):
         en=self.language=='en'
+        self.area_height_label.setText('ROI height' if en else 'ROI 高度')
+        self.area_roi_height.setSpecialValueText('Full frame' if en else '全幅')
         for choice,apply,save in self.page_preset_controls.values():
             apply.setText('Load settings' if en else '载入当前设置');save.setText('Save current' if en else '保存当前')
         for button in self.preset_rename_buttons.values():button.setText('Rename' if en else '重命名')
@@ -713,10 +862,148 @@ class CameraPage(QWidget):
         for i,name in enumerate(names):self.form_tabs.setTabText(i,name)
         self.optical_mode_label.setText('Calculate' if en else '计算方向')
         for form in self.property_forms:form.table.setHorizontalHeaderLabels(['Parameter','Value','Unit'] if en else ['参数','设置值','单位'])
-        for key,caption in self.target_fov_labels.items():
-            caption.setText(('Target FOV width / mm' if key=='target_fov_width_mm' else 'Target FOV length / mm') if en else
-                            ('视野宽度（目标宽度） / mm' if key=='target_fov_width_mm' else '视野长度（目标长度） / mm'))
         self.sync_preset();self.refresh_output_choices();self.refresh_preset_comparison()
+        self.refresh_frame_choices()
+        self.render_line_panel()
+
+    def refresh_frame_choices(self):
+        model=model_preset(self.controls['camera_model_id'].text()) or {}
+        reference=model.get('frame_inputs',tuple(f'Line{i}' for i in range(5)))
+        if model.get('software_frame_trigger'):reference=(*reference,'Software')
+        choices=self.frame_choices if self.frame_choices is not None else reference
+        if 'frame_inputs' in model:
+            choices=[value for value in choices if value in reference]
+        self.apply_enum_choices('frame_line',choices)
+        for field in ('output0_line','output4_line'):
+            self.apply_enum_choices(field,model.get('output_lines',tuple(f'Line{i}' for i in range(5))))
+
+    def build_line_panel(self, form):
+        self.io_status_bar=QWidget(self)
+        self.io_status_bar.setAccessibleName('实时线路电平')
+        self.io_status_bar.hide()
+        header=QHBoxLayout(self.io_status_bar)
+        header.setContentsMargins(0,0,0,0)
+        header.setSpacing(12)
+        self.io_title=QLabel()
+        self.io_title.setObjectName('CameraSection')
+        header.addWidget(self.io_title)
+        self.io_lamps=QGridLayout()
+        self.io_lamps.setHorizontalSpacing(12)
+        self.io_lamps.setVerticalSpacing(4)
+        header.addLayout(self.io_lamps)
+        self.line_indicators={}
+        self.io_time=QLabel()
+        self.io_time.setObjectName('CameraStatus')
+        header.addWidget(self.io_time)
+
+        panel=QFrame()
+        panel.setObjectName('Panel')
+        layout=QVBoxLayout(panel)
+        layout.setContentsMargins(10,8,10,10)
+        self.io_capabilities=self.table(['线路','当前模式','当前反转','待写反转'])
+        self.io_capabilities.horizontalHeader().setSectionResizeMode(3,QHeaderView.ResizeMode.Fixed)
+        self.io_capabilities.setColumnWidth(3,136)
+        layout.addWidget(self.io_capabilities)
+        form.table.parentWidget().layout().insertWidget(0,panel)
+
+    def render_line_panel(self):
+        en=self.language=='en'
+        self.io_title.setText('Line levels' if en else '线路电平')
+        model=model_preset(self.controls['camera_model_id'].text()) or {}
+        offline_lines=set(model.get('frame_inputs', ()))|set(model.get('output_lines', ()))
+        names=set(self.output_caps) or offline_lines or {f'Line{i}' for i in range(5)}
+        ordered=sorted(names,key=lambda line:(int(line[4:]),line))
+        if list(self.line_indicators)!=ordered:
+            while self.io_lamps.count():
+                lamp=self.io_lamps.takeAt(0).widget()
+                lamp.hide()
+                lamp.deleteLater()
+            self.line_indicators.clear()
+            for index,line in enumerate(ordered):
+                self.add_line_lamp(index,line)
+        lines=sorted(names|self.line_inverters.keys(),key=lambda line:(int(line[4:]),line))
+        table=self.io_capabilities
+        table.clearContents()
+        table.setHorizontalHeaderLabels(['Line','Mode','Inverted','Set inversion'] if en else ['线路','当前模式','当前反转','待写反转'])
+        table.setRowCount(len(lines))
+        for row,line in enumerate(lines):
+            cap=self.output_caps.get(line,{})
+            mode=cap.get('mode',{})
+            inverter=cap.get('inverter',{})
+            info=option_label(mode['value'],self.language) if mode.get('status')=='readable' else '—'
+            access=('Writable' if en else '可修改') if mode.get('writable') else ('Read-only' if en else '当前只读')
+            mode_tip=access+' · '+' / '.join(mode.get('choices',[])) if mode.get('status')=='readable' else mode.get('detail','')
+            invert_text=('On' if en else '开启') if inverter.get('value') is True else (
+                ('Off' if en else '关闭') if inverter.get('value') is False else '—')
+            for column,caption,tip in ((0,line,line),(1,info,mode_tip),(2,invert_text,inverter.get('detail',invert_text))):
+                item=QTableWidgetItem(caption)
+                item.setToolTip(tip)
+                table.setItem(row,column,item)
+            choice=self.styled_combo()
+            choice.setAccessibleName(line+(' inversion' if en else ' 线路反转'))
+            choice.addItem('Keep' if en else '保持',None)
+            choice.addItem('Off' if en else '关闭',False)
+            choice.addItem('On' if en else '开启',True)
+            value=self.line_inverters.get(line)
+            choice.setCurrentIndex(0 if value is None else 2 if value else 1)
+            choice.setToolTip(inverter.get('detail') or ('Applied by camera write plan' if en else '生成写入计划并写入相机后生效'))
+            if inverter.get('unsupported'):
+                choice.model().item(1).setEnabled(False)
+                choice.model().item(2).setEnabled(False)
+            choice.currentIndexChanged.connect(lambda index,line=line: self.set_line_inverter(line,index))
+            table.setCellWidget(row,3,choice)
+        table.setFixedHeight(34+34*min(5,len(lines))+4)
+        self.render_line_levels()
+        self.schedule_input_fit()
+
+    def add_line_lamp(self, index, line):
+        badge=QWidget(self.io_status_bar)
+        row=QHBoxLayout(badge)
+        row.setContentsMargins(0,0,0,0)
+        row.setSpacing(4)
+        lamp=LineLamp(None)
+        row.addWidget(lamp)
+        label=QLabel()
+        row.addWidget(label)
+        self.io_lamps.addWidget(badge,index//5,index%5)
+        self.line_indicators[line]=(badge,lamp,label)
+
+    def render_line_levels(self):
+        en=self.language=='en'
+        directions={'Input':('输入','IN'),'Output':('输出','OUT'),'Strobe':('输出','OUT')}
+        at=self.line_read_at
+        if self.io_error:
+            status='Read failed · retrying' if en else '读取失败 · 自动重试'
+        elif at:
+            readable=any(type(cap.get('level',{}).get('value')) is bool for cap in self.output_caps.values())
+            status=at[11:19] if readable else ('No readable levels' if en else '未读到电平')
+        elif not self.selected_uid():
+            status='No camera selected' if en else '未选择相机'
+        else:
+            status='Awaiting read' if en else '待读取'
+        self.io_time.setText(status)
+        self.io_time.setToolTip(self.io_error or at or status)
+        for line,(badge,lamp,label) in self.line_indicators.items():
+            cap=self.output_caps.get(line,{})
+            reading=cap.get('level',{})
+            mode=cap.get('mode',{})
+            current_mode=mode.get('value') if at and mode.get('status')=='readable' else None
+            direction=directions.get(current_mode,('未知','?'))[en]
+            level=reading.get('value')
+            title=('H' if en else '高') if level is True else ('L' if en else '低') if level is False else '—'
+            state=('High' if en else '高电平') if level is True else ('Low' if en else '低电平') if level is False else ('Unknown' if en else '未读到')
+            if lamp.level is not level:
+                lamp.level=level
+                lamp.update()
+            label.setMinimumWidth(label.fontMetrics().horizontalAdvance(f'{line} OUT H' if en else f'{line} 输出 高'))
+            label.setText(f'{line} {direction} {title}')
+            mode_detail=option_label(current_mode,self.language) if current_mode else ('Direction unavailable' if en else '方向未读到')
+            badge.setToolTip(f'{line} · {mode_detail} · {state}'+('\n'+reading['detail'] if reading.get('detail') else ''))
+
+    def set_line_inverter(self, line, choice):
+        if choice==0:self.line_inverters.pop(line,None)
+        else:self.line_inverters[line]=choice==2
+        self.changed()
 
     def refresh_output_choices(self):
         for prefix in ('output0','output4'):
@@ -730,7 +1017,6 @@ class CameraPage(QWidget):
             widget.setToolTip(('Read from camera' if self.language=='en' else '已从相机读取支持的枚举') if cap.get('status')=='readable' else ('Reference values; confirm on device' if self.language=='en' else '参考配置选项；连接后按设备能力核对'))
             if cap.get('status')=='readable' and current not in cap.get('choices',[]):
                 widget.setToolTip('Configured value is not supported; select a device option.' if self.language=='en' else '当前配置值不在设备支持列表中，请选择设备选项。')
-        if not hasattr(self,'io_capabilities'):return
         modes=[cap.get('mode',{}) for prefix in ('output0','output4') if self.controls[prefix+'_enabled'].isChecked()
                for cap in [self.output_caps.get(self.controls[prefix+'_line'].currentData(),{})] if cap.get('mode',{}).get('status')=='readable']
         if modes:
@@ -741,11 +1027,6 @@ class CameraPage(QWidget):
             for value in dict.fromkeys([*choices,current]):widget.addItem(option_label(value,self.language),value)
             widget.setCurrentIndex(widget.findData(current));widget.blockSignals(blocked)
             widget.setToolTip('按所选输出线路的设备支持模式选择；当前只读可能由触发占用，写入时先关闭触发再校验。')
-        rows=[]
-        for line,cap in self.output_caps.items():
-            mode=cap.get('mode',{})
-            if mode.get('status')=='readable':rows.append([line,option_label(mode['value'],self.language),'可修改' if mode['writable'] else '当前只读',' / '.join(mode['choices'])])
-        self.fill(self.io_capabilities,rows);self.io_capabilities.setVisible(bool(rows))
 
     def apply_enum_choices(self,key,choices):
         if not choices:return
@@ -754,17 +1035,35 @@ class CameraPage(QWidget):
         if key=='converter_alignment' and widget.findData('')>=0:widget.setItemText(widget.findData(''),'Follow line trigger edge' if self.language=='en' else '跟随行触发边沿')
         widget.setCurrentIndex(widget.findData(current));widget.blockSignals(blocked)
 
+    def refresh_pixel_choices(self):
+        profile=model_preset(self.controls['camera_model_id'].text()) or {}
+        choices=self.pixel_choices or PIXEL_FORMATS
+        mono=profile.get('field_reference') and not profile['color']
+        if mono:
+            choices=[value for value in choices if not value or value.startswith('Mono')]
+        self.apply_enum_choices('pixel_format',choices)
+        if mono:
+            widget=self.controls['pixel_format']
+            value=widget.currentData()
+            if value and not value.startswith('Mono'):
+                widget.model().item(widget.currentIndex()).setEnabled(False)
+
     @staticmethod
     def note(form,text):
         label=QLabel(text);label.setWordWrap(True);label.setObjectName('Subtle');form.addRow(label)
 
     def load_settings(self,settings,preserve_locks=False):
         settings=self.match_device_settings(settings)
+        model=model_preset(settings.camera_model_id) or {}
+        if settings.kind=='area' and 'frame_selector' in model:
+            settings=replace(settings,frame_selector=model['frame_selector'])
         if settings.kind=='line' and not settings.auto_frequency and any(not 1<=getattr(settings,k)<=5 for k in ('pre_divider','multiplier','post_divider')):
             raise CameraError('旧配置的手动倍分频超出1～5，请先修正配置后导入。')
         self._loading=True
         if not preserve_locks:self.clear_value_locks()
-        for key,value in asdict(settings).items():
+        values=asdict(settings)
+        self.line_inverters=values.pop('line_inverters')
+        for key,value in values.items():
             widget=self.controls[key]
             if isinstance(widget,QCheckBox):widget.setChecked(value)
             elif isinstance(widget,QComboBox):
@@ -776,10 +1075,10 @@ class CameraPage(QWidget):
         source=settings.precision_source;mode=settings.optics_direction if source=='optics' else source
         if self.optical_mode.findData(mode)<0:self.optical_mode.addItem(option_label(mode,self.language),mode)
         self.optical_mode.setCurrentIndex(self.optical_mode.findData(mode))
-        self._loading=False;self.translate_options();self.recalculate()
+        self._loading=False;self.translate_options();self.refresh_pixel_choices();self.recalculate()
 
     def settings(self,validate=True):
-        values={}
+        values={'line_inverters':dict(self.line_inverters)}
         for key,widget in self.controls.items():
             if isinstance(widget,QCheckBox):value=widget.isChecked()
             elif isinstance(widget,QComboBox):value=widget.currentData() if widget.currentIndex()>=0 and widget.currentText()==widget.itemText(widget.currentIndex()) else widget.currentText().strip()
@@ -796,10 +1095,11 @@ class CameraPage(QWidget):
             widget.setValue(self.fixed_values[key]);widget.blockSignals(blocked);return
         selector=self.controls['framing_source']
         if selector.currentData()!='legacy':
+            area_distance=self.controls['kind'].currentData()=='area' and selector.currentData()=='distance'
             source=('distance' if key=='working_distance_mm' else 'material' if key in
                     ('target_width_mm','target_length_mm','horizontal_margin_percent','vertical_margin_percent',
                      'optics_method','focal_length_mm','pixel_pitch_um','principal_plane_offset_mm','sensor_width','sensor_height') else None)
-            if source is not None:
+            if source is not None and not area_distance:
                 blocked=selector.blockSignals(True);selector.setCurrentIndex(selector.findData(source));selector.blockSignals(blocked)
         self.changed()
 
@@ -809,6 +1109,22 @@ class CameraPage(QWidget):
 
     def enable_fields(self):
         line=self.controls['kind'].currentData()=='line';source=self.controls['precision_source'].currentData();fov=source=='fov';optics=source=='optics'
+        frame_enabled=self.controls['frame_trigger_enabled']
+        self.field_forms['frame_trigger_enabled'].setRowVisible(frame_enabled,not line)
+        self.controls['frame_line'].setEnabled(line or frame_enabled.isChecked())
+        self.controls['frame_edge'].setEnabled(line or (frame_enabled.isChecked() and self.controls['frame_line'].currentData()!='Software'))
+        self.field_forms['offset_y'].setRowVisible(self.area_roi_height,not line)
+        model=model_preset(self.controls['camera_model_id'].text()) or {}
+        cs050=not line and 'frame_inputs' in model
+        area_strobe=cs050 and model.get('strobe_outputs',False)
+        self.field_forms['frame_delay_us'].setRowVisible(self.controls['frame_delay_us'],area_strobe)
+        self.controls['frame_delay_us'].setEnabled(frame_enabled.isChecked())
+        for field in ('input_format','z_debounce_ns'):
+            self.field_forms[field].setRowVisible(self.controls[field],not cs050)
+        for field in ('output_mode','strobe_enable','strobe_duration_us'):
+            self.field_forms[field].setRowVisible(self.controls[field],not cs050 or area_strobe)
+        for field in ('strobe_delay_us','strobe_pre_delay_us'):
+            self.field_forms[field].setRowVisible(self.controls[field],area_strobe)
         line_only=('auto_frequency','encoder_travel_mm_per_rev','frequency_tolerance_percent','ppr','edge_factor','encoder_revs','pre_divider','multiplier','post_divider','rate_margin_percent',
                    'line_edge','a_debounce_ns','line_rate_override','limit_line_rate','line_y_source',
                    'encoder_source_b','encoder_output_mode','encoder_counter_mode','converter_input_source','converter_alignment')
@@ -850,9 +1166,24 @@ class CameraPage(QWidget):
         self.controls['offset_x'].setEnabled(not self.controls['centered_x'].isChecked())
         for prefix in ('output0','output4'):
             for suffix in ('line','source'):self.controls[prefix+'_'+suffix].setEnabled(self.controls[prefix+'_enabled'].isChecked())
-        self.controls['strobe_duration_us'].setEnabled(self.controls['output4_enabled'].isChecked())
         en=self.language=='en'
-        if not line:self.trigger_help.setText('Frame trigger only.' if en else '面阵仅使用帧触发。')
+        if area_strobe:
+            output_selected=any(self.controls[key].isChecked() for key in ('output0_enabled','output4_enabled'))
+            strobing=output_selected and self.controls['output_mode'].currentData()=='Strobe'
+            self.controls['strobe_enable'].setEnabled(strobing)
+            label='Strobe duration' if en else '频闪脉宽'
+            enable_timing=strobing and self.controls['strobe_enable'].isChecked()
+        else:
+            self.controls['strobe_enable'].setEnabled(True)
+            label='Output 2 duration' if en else '输出 2 脉宽'
+            enable_timing=self.controls['output4_enabled'].isChecked()
+        self.labels['strobe_duration_us'].setText(label)
+        for field in ('strobe_duration_us','strobe_delay_us','strobe_pre_delay_us'):
+            self.controls[field].setEnabled(enable_timing)
+        if not line:
+            if frame_enabled.isChecked():
+                self.trigger_help.setText(('Frame trigger · ' if en else '帧触发 · ')+self.controls['frame_selector'].currentData())
+            else:self.trigger_help.setText('Continuous acquisition' if en else '连续采集')
         else:
             def source_text(source):
                 if source!='EncoderModuleOut':return option_label(source,self.language)
@@ -863,14 +1194,22 @@ class CameraPage(QWidget):
             chain=source_text(self.controls['converter_input_source'].currentData())+(' → FrequencyConverter' if en else ' → 频率转换器') if source=='FrequencyConverter' else source_text(source)
             self.trigger_help.setText(chain+(' → LineStart.' if en else ' → 行触发。'))
         framing=self.controls['framing_source'].currentData();workflow=framing!='legacy';cycle=line and self.controls['frequency_strategy'].currentData()=='cycle'
+        area_distance=not line and framing=='distance'
         self.field_forms['framing_source'].setRowVisible(self.controls['framing_source'],False)
         margin=self.controls['horizontal_margin_percent'];blocked=margin.blockSignals(True)
         margin.setRange(-100 if workflow else 0,1e15 if workflow else 1000)
         margin.blockSignals(blocked)
         self.controls['working_distance_mm'].setEnabled(workflow or (optics and not inverse))
-        self.controls['horizontal_margin_percent'].setEnabled(workflow)
-        self.field_forms['horizontal_margin_percent'].setRowVisible(self.controls['horizontal_margin_percent'],workflow)
-        self.field_forms['vertical_margin_percent'].setRowVisible(self.controls['vertical_margin_percent'],workflow)
+        margin_editable=workflow and not area_distance
+        for key in ('horizontal_margin_percent','vertical_margin_percent'):
+            self.controls[key].setEnabled(margin_editable)
+            self.field_forms[key].setRowVisible(self.controls[key],margin_editable)
+        fov_labels=(
+            ('Target FOV width / mm','Target FOV length / mm') if en else ('视野宽度（目标宽度） / mm','视野长度（目标长度） / mm')
+        ) if line else (
+            ('Full FOV width / mm','Full FOV height / mm') if en else ('全幅视野宽度 / mm','全幅视野高度 / mm')
+        )
+        for caption,title in zip(self.target_fov_labels.values(),fov_labels):caption.setText(title)
         for field in self.target_fov_fields.values():self.parameter_form.setRowVisible(field,workflow)
         for key in ('image_horizontal_margin_mm','image_vertical_margin_mm'):
             self.field_forms[key].setRowVisible(self.controls[key],not workflow)
@@ -899,7 +1238,7 @@ class CameraPage(QWidget):
         if expanded:self.form_tabs.setCurrentIndex(4)
 
     def toggle_details(self,expanded):
-        self.tabs.setVisible(expanded);self.frame_preview.setVisible(not expanded and self.height()>=680)
+        self.tabs.setVisible(expanded);self.frame_preview.setVisible(not expanded)
         self.result_space.setVisible(not expanded)
         self.details_button.setText('收起参数明细' if expanded else '查看参数明细')
         QTimer.singleShot(0,self.fit_result_text)
@@ -910,11 +1249,18 @@ class CameraPage(QWidget):
 
     def showEvent(self,event):
         super().showEvent(event);QTimer.singleShot(0,self.fit_metrics)
+        self.schedule_io()
+
+    def hideEvent(self,event):
+        self.io_timer.stop()
+        self.clear_line_levels()
+        super().hideEvent(event)
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
         if hasattr(self,'details_button'):
-            self.frame_preview.setVisible(not self.details_button.isChecked() and self.height()>=680)
+            self.frame_preview.setFixedHeight(148 if self.height()>=680 else 80)
+            self.frame_preview.setVisible(not self.details_button.isChecked())
             QTimer.singleShot(0,self.fit_metrics)
 
     def fit_result_text(self):
@@ -942,6 +1288,7 @@ class CameraPage(QWidget):
     def fit_metrics(self):
         header=self.metrics.horizontalHeader();header.ensurePolished()
         self.metrics.setFixedHeight(max(header.height(),header.sizeHint().height())+sum(self.metrics.rowHeight(i) for i in range(self.metrics.rowCount()))+2*self.metrics.frameWidth()+4)
+        self.metrics.parentWidget().layout().activate()
         for form in self.property_forms:form.fit()
         self.schedule_input_fit()
         QTimer.singleShot(0,self.fit_result_text)
@@ -956,6 +1303,13 @@ class CameraPage(QWidget):
     @staticmethod
     def material_pixels_row(metrics):
         return ('材料像素（宽 × 高）',str(metrics['material_width_px'])+' × '+str(metrics['material_height_px']),'px')
+
+    def style_measurements(self):
+        font=QFont(self.metrics.font());font.setWeight(QFont.Weight.DemiBold)
+        for row in range(self.metrics.rowCount()):
+            value=self.metrics.item(row,1);value.setFont(font)
+            self.metrics.item(row,2).setForeground(QColor('#526579'))
+            if value.text().startswith('待'):value.setForeground(QColor('#526579'))
 
     def set_material_pixels_tooltip(self,row,metrics):
         text=('按材料宽长除以当前X/Y精度后向上取整，不含余量；矩形规划共 '+format(metrics['material_pixel_count'],',')+
@@ -974,6 +1328,7 @@ class CameraPage(QWidget):
         else:metrics.append(('产品帧频',format(m['frame_rate_hz'],'.3f'),'Hz'))
         metrics.append(self.material_pixels_row(m))
         self.fill(self.metrics,metrics)
+        self.style_measurements()
         self.set_material_pixels_tooltip(len(metrics)-1,m)
         self.fit_metrics()
         self.frame_preview.plan=plan;self.frame_preview.update()
@@ -995,30 +1350,44 @@ class CameraPage(QWidget):
     def render_workflow(self,plan):
         self.plan=plan;s=plan['settings'];m=plan['metrics'];line=s['kind']=='line'
         pending=m['frequency_pending'];measured=m['cycle_calibrated'];converter=s['line_source']=='FrequencyConverter'
-        rows=[('视野宽 / 工作距离',format(m['fov_width_mm'],'.3f')+' / '+format(m['working_distance_mm'],'.3f'),'mm'),
+        view=('视野宽 / 工作距离',f"{m['fov_width_mm']:.3f} / {m['working_distance_mm']:.3f}",'mm') if line else (
+            '全幅视野 / 工作距离',f"{m['fov_width_mm']:.3f} × {m['sensor_fov_height_mm']:.3f} / {m['working_distance_mm']:.3f}",'mm')
+        rows=[view,
               ('实际精度 X / Y' if measured else '方形像素规划' if line else '光学像素精度',
                format(m['x_mm_per_px'],'.6f')+' / '+format(m['y_mm_per_px'],'.6f') if measured else format(m['x_mm_per_px'],'.9f'),'mm/px'),
-              ('材料目标行数' if line else '产品最少行数',str(m['square_pixel_product_lines'] if line else m['product_height_lines']),'行'),
+              ('材料目标行数' if line else '材料最小像素高度',
+               str(m['square_pixel_product_lines'] if line else m['product_height_lines']),'行' if line else 'px'),
               self.material_pixels_row(m),
               ('取图宽 × 高',str(m['width'])+' × '+str(m['height']),'px')]
         if line:
             rows.extend([('预分 / 倍频 / 后分','不使用' if not converter else '待测量' if pending else str(s['pre_divider'])+' / '+str(s['multiplier'])+' / '+str(s['post_divider']),''),
                          ('周期总行触发',format(m['line_triggers_per_cycle'],'.6g') if m['line_triggers_per_cycle'] is not None else '待测量' if pending else '待核对','次'),
                          ('周期剩余空档',str(m['cycle_idle_available']) if m['cycle_idle_available'] is not None else '待测量' if pending else '待核对','行')])
-        else:rows.append(('产品帧频',format(m['frame_rate_hz'],'.3f'),'Hz'))
-        self.fill(self.metrics,rows);self.set_material_pixels_tooltip(3,m);self.fit_metrics();self.frame_preview.plan=plan;self.frame_preview.update()
+        else:
+            rows.append(('产品帧频',format(m['frame_rate_hz'],'.3f'),'fps'))
+            model=model_preset(s['camera_model_id']) or {}
+            if model.get('reference_fps'):
+                rows.append(('全幅 8 位参考帧率',format(model['reference_fps'],'.1f'),'fps'))
+        self.fill(self.metrics,rows);self.style_measurements();self.set_material_pixels_tooltip(3,m);self.fit_metrics();self.frame_preview.plan=plan;self.frame_preview.update()
         self.fill(self.node_table,[[', '.join(n['selectors'].values()) or '全局',n['key'],n['value']] for n in plan['nodes']])
         self.optics_summary.show()
-        text=('规划覆盖 ' if line and s['frequency_strategy']=='cycle' and not measured else '实际覆盖 ')+format(m['coverage_width_mm'],'.3f')+' × '+format(m['coverage_height_mm'],'.3f')+' mm · 图内背景 '+str(m['background_height_lines'])+' 行'
+        coverage=f"{m['coverage_width_mm']:.3f} × {m['coverage_height_mm']:.3f} mm"
+        if line:
+            text=('规划覆盖 ' if s['frequency_strategy']=='cycle' and not measured else '实际覆盖 ')+coverage+' · 图内背景 '+str(m['background_height_lines'])+' 行'
+        else:
+            text=f"ROI 覆盖 {coverage} · 偏移 {m['offset_x']} / {m['offset_y']} px"
+            text+=f"\n全幅余量 横向 {m['horizontal_margin_percent_actual']:+.2f}% · 纵向 {m['vertical_margin_percent_actual']:+.2f}%"
         if measured:text+='\n材料占周期 '+format(m['material_cycle_fraction']*100,'.2f')+'% · 输入 '+format(m['encoder_counts_per_mm'],'.3f')+' 脉冲/mm · 预计行频 '+format(m['required_line_rate_hz'],'.0f')+' Hz'
-        elif pending:text+='\n填写实测周期走料后，自动计算脉冲/mm和倍分频。'
-        elif line and m['required_line_rate_hz'] is not None:text+=' · 预计行频 '+format(m['required_line_rate_hz'],'.0f')+' Hz'
-        elif line:text+='\n当前行触发源 '+s['line_source']+'；行节拍与实际采样需按该信号源核对。'
+        elif line and not pending:
+            if m['required_line_rate_hz'] is not None:text+=' · 预计行频 '+format(m['required_line_rate_hz'],'.0f')+' Hz'
+            else:text+='\n当前行触发源 '+s['line_source']+'；行节拍与实际采样需按该信号源核对。'
         self.optics_summary.setText(text)
         if plan['blocking']:message='；'.join(plan['blocking'])
         elif measured:
             message='Y 采样偏差 '+format(m['y_sampling_error_percent'],'+.2f')+'% · 允许 ±'+format(s['frequency_tolerance_percent'],'.3g')+'% · 前后位置由下位机相位调整。'
         else:message='按当前视野计算；镜头模型值请用实测视野核对。'
+        if not line and not plan['blocking'] and m['frame_rate_hz']>model.get('reference_fps',float('inf')):
+            message='所需帧率高于全幅 8 位参考值，请核对实际 ROI、像素格式和带宽。'
         self.summary.setText(message);self.summary.setToolTip('\n'.join(plan['blocking']+plan['warnings']))
 
     def recalculate(self):
@@ -1028,8 +1397,11 @@ class CameraPage(QWidget):
             if self.fixed_values:
                 settings=resolve_fixed_values(self.settings(),self.fixed_values,
                     {key:widget.decimals() for key,widget in self.controls.items() if isinstance(widget,QDoubleSpinBox)},limits)
-                selector=self.controls['framing_source'];blocked=selector.blockSignals(True)
-                selector.setCurrentIndex(selector.findData(settings.framing_source));selector.blockSignals(blocked)
+                selector=self.controls['framing_source']
+                if selector.currentData()!=settings.framing_source:
+                    blocked=selector.blockSignals(True)
+                    selector.setCurrentIndex(selector.findData(settings.framing_source));selector.blockSignals(blocked)
+                    self.enable_fields()
                 for key in ('target_width_mm','working_distance_mm','horizontal_margin_percent'):
                     self.set_calculated_value(key,getattr(settings,key))
             plan=calculate(self.settings(),limits)
@@ -1038,7 +1410,7 @@ class CameraPage(QWidget):
                 widget=self.controls[key];value=plan['metrics'][key]
                 if not widget.minimum()<=value<=widget.maximum():raise CameraError('计算结果超出输入范围，请调整视野或镜头参数。')
                 self.set_calculated_value(key,value)
-                if plan['settings']['framing_source']=='distance':
+                if plan['settings']['framing_source']=='distance' and plan['settings']['kind']=='line':
                     self.set_calculated_value('horizontal_margin_percent',plan['metrics']['horizontal_margin_percent_actual'])
                 plan=calculate(self.settings(),limits)
             elif plan['settings']['precision_source']=='optics':
@@ -1053,7 +1425,9 @@ class CameraPage(QWidget):
                 plan=calculate(self.settings(),limits)
             if plan['metrics']['frequency_solution']:
                 self.sync_frequency(plan);plan=calculate(self.settings(),limits)
-            for key,field in self.target_fov_fields.items():field.setText(format(plan['metrics'][key],'.3f'))
+            metrics=plan['metrics']
+            fov_keys=('fov_width_mm','sensor_fov_height_mm') if plan['settings']['kind']=='area' else self.target_fov_fields
+            for field,key in zip(self.target_fov_fields.values(),fov_keys):field.setText(format(metrics[key],'.3f'))
             self.render_plan(plan);self.update_actions()
             self.notify('；'.join(self.plan['blocking']) if self.plan['blocking'] else '',bool(self.plan['blocking']) and not (
                 self.plan['metrics']['frequency_pending'] and len(self.plan['blocking'])==1))
@@ -1078,10 +1452,78 @@ class CameraPage(QWidget):
 
     def device_changed(self,*args):
         self.geometry=None;self.preview=None;self.last_report=None;self.output_caps={};self.snapshot=None
+        self.line_read_at=None;self.io_error='';self.frame_choices=None;self.pixel_choices=None
         if hasattr(self,'write_button'):
             self.load_settings(self.settings(validate=False),preserve_locks=True)
             self.invalidate_preview();self.refresh_output_choices();self.refresh_preset_comparison();self.update_actions()
             self.device_status.setText('已按所选设备匹配机型，请读取并对比。' if self.connected_device() else '已选择设备，请读取并对比。' if self.selected_uid() else '尚未读取设备')
+            self.schedule_io()
+
+    def should_poll_io(self):
+        return self.isVisible() and bool(self.selected_uid()) and not self.is_busy()
+
+    def schedule_io(self,*_,delay=0):
+        self.io_timer.stop()
+        if self.should_poll_io() and self.io_worker is None:
+            self.io_timer.start(delay)
+
+    def poll_io(self):
+        if not self.should_poll_io() or self.io_worker is not None:
+            return
+        job=CameraJob('io',{'uid':self.selected_uid()},self.sdk,self)
+        self.io_worker=job
+        job.result.connect(self.received_io)
+        job.failed.connect(self.failed_io)
+        job.finished.connect(self.stopped_io)
+        job.start()
+
+    def accept_io_result(self):
+        return (self.should_poll_io() and self.io_worker is not None
+                and self.io_worker.payload['uid']==self.selected_uid())
+
+    def received_io(self,action,data):
+        if self.accept_io_result():
+            self.apply_line_readings(data)
+
+    def apply_line_readings(self,data):
+        def metadata(lines):
+            return {line:{key:value for key,value in cap.items() if key!='level'} for line,cap in lines.items()}
+        changed=metadata(self.output_caps)!=metadata(data['lines'])
+        self.output_caps=data['lines']
+        self.line_read_at=data['read_at']
+        self.io_error=''
+        if changed:
+            self.refresh_output_choices()
+            self.render_line_panel()
+        else:
+            self.render_line_levels()
+
+    def failed_io(self,text,_report):
+        if not self.accept_io_result():
+            return
+        if self.io_error!=text:
+            from diagnostic_log import event
+            event('camera','io_monitor_failed',uid=self.selected_uid(),error=text)
+        self.io_error=text
+        self.clear_line_levels()
+
+    def clear_line_levels(self):
+        self.line_read_at=None
+        for cap in self.output_caps.values():
+            cap.pop('level',None)
+        self.render_line_levels()
+
+    def stopped_io(self):
+        job=self.io_worker
+        self.io_worker=None
+        job.deleteLater()
+        if self.queued_job is not None:
+            action,payload=self.queued_job
+            self.queued_job=None
+            self.run_job(action,payload)
+        else:
+            self.schedule_io(delay=3000 if self.io_error else 1000)
+        self.io_finished.emit()
 
     def choose_sdk(self):
         path=QFileDialog.getExistingDirectory(self,'选择MVS安装目录或MvImport目录',self.sdk)
@@ -1111,12 +1553,22 @@ class CameraPage(QWidget):
         self.launch('write',self.preview)
 
     def launch(self,action,payload):
-        self.worker=CameraJob(action,payload,self.sdk,self);self.worker.result.connect(self.finished_result)
-        self.worker.failed.connect(self.failed);self.worker.progress.connect(self.notify);self.worker.finished.connect(self.stopped)
+        self.io_timer.stop()
+        self.io_error=''
+        self.clear_line_levels()
         self.form_panel.setEnabled(False);self.devices_bar.setEnabled(False)
         self.files_button.setEnabled(False);self.connection_button.setEnabled(False);self.language_box.setEnabled(False)
         self.compare_button.setEnabled(False);self.write_button.setEnabled(False);self.export_button.setEnabled(False)
-        self.progress.setRange(0,0);self.progress.show();self.notify({'scan':'正在枚举相机…','inspect':'正在读取设备参数并对比预设…','compare':'正在核对设备能力与计算后的写入参数…','write':'正在写入所选相机…','mfa':'正在备份并导入MFA用户集…'}[action]);self.worker.start()
+        self.progress.setRange(0,0);self.progress.show();self.notify({'scan':'正在枚举相机…','inspect':'正在读取设备参数并对比预设…','compare':'正在核对设备能力与计算后的写入参数…','write':'正在写入所选相机…','mfa':'正在备份并导入MFA用户集…'}[action])
+        if self.io_worker is not None:
+            self.queued_job=(action,payload)
+        else:
+            self.run_job(action,payload)
+
+    def run_job(self,action,payload):
+        self.worker=CameraJob(action,payload,self.sdk,self);self.worker.result.connect(self.finished_result)
+        self.worker.failed.connect(self.failed);self.worker.progress.connect(self.notify);self.worker.finished.connect(self.stopped)
+        self.worker.start()
 
     def finished_result(self,action,data):
         if action=='scan':
@@ -1130,9 +1582,14 @@ class CameraPage(QWidget):
             self.last_report=data
         elif action=='inspect':
             self.geometry=data;self.snapshot=data.get('snapshot');self.output_caps=data.get('output_source_choices',{})
+            self.line_read_at=(self.snapshot or {}).get('read_at')
+            self.io_error=''
+            self.frame_choices=data.get('trigger_io_choices',{}).get('frame_line') or None
+            formats=data.get('pixel_format',{}).get('choices',[])
+            self.pixel_choices=['',*formats] if formats else None
             self.load_settings(self.settings(validate=False),preserve_locks=True)
-            self.apply_enum_choices('pixel_format',['',*data.get('pixel_format',{}).get('choices',[])])
-            for key,choices in data.get('trigger_io_choices',{}).items():self.apply_enum_choices(key,choices)
+            for key,choices in data.get('trigger_io_choices',{}).items():
+                if key!='frame_line':self.apply_enum_choices(key,choices)
             self.refresh_output_choices();self.refresh_preset_comparison();self.result_tabs.setCurrentIndex(1)
             self.device_status.setText(data['device']['model']+' · '+data['device']['serial']+' · 读取于 '+(self.snapshot['read_at'] if self.snapshot else '本次'))
             self.notify('设备型号和尺寸已自动匹配，工位与成像输入保留。可继续调整并生成写入计划。')
@@ -1150,7 +1607,8 @@ class CameraPage(QWidget):
                     self.output_caps.setdefault(line,{}).update(status='readable',choices=cap.get('choices',[]),value=cap['value'],writable=cap['writable'])
                 if row.get('capability'):
                     key=row['entry']['key'];choices=row['capability'].get('choices',[])
-                    if key=='PixelFormat':self.apply_enum_choices('pixel_format',['',*choices])
+                    if key=='PixelFormat':
+                        self.pixel_choices=['',*choices];self.refresh_pixel_choices()
                     elif key=='EncoderSourceA':self.apply_enum_choices('encoder_line',choices)
                     elif key in ('EncoderSourceB','EncoderOutputMode','EncoderCounterMode','InputSource','SignalAlignment'):
                         field={'EncoderSourceB':'encoder_source_b','EncoderOutputMode':'encoder_output_mode','EncoderCounterMode':'encoder_counter_mode',
@@ -1158,8 +1616,11 @@ class CameraPage(QWidget):
                         self.apply_enum_choices(field,choices)
                     elif key=='TriggerSource' and row['entry']['selectors'].get('TriggerSelector')=='LineStart':self.apply_enum_choices('line_source',choices)
                     elif key=='TriggerSource' and row['entry']['selectors'].get('TriggerSelector')==data['plan']['settings']['frame_selector']:
-                        self.apply_enum_choices('frame_line',[v for v in choices if v.startswith('Line') and v[4:].isdigit()])
+                        area=data['plan']['settings']['kind']=='area'
+                        self.frame_choices=[v for v in choices if (v.startswith('Line') and v[4:].isdigit()) or (area and v=='Software')] or None
+                        self.refresh_frame_choices()
             self.refresh_output_choices()
+            self.render_line_panel()
             self.log.setPlainText(json.dumps(data,ensure_ascii=False,indent=2))
             def context(e):return ','.join(e['selectors'].values())+' / '+e['key'] if e['selectors'] else e['key']
             self.fill(self.compare_table,[[context(r['entry']),'模式切换后读取' if r['before'] is None else r['before'],r['entry']['value'],r['error'] or r.get('detail') or r['status']] for r in data['rows']])
@@ -1167,14 +1628,14 @@ class CameraPage(QWidget):
             self.write_status.setText('预检通过 · '+data['device']['model']+' / '+data['device']['serial']+' · '+str(sum(r['status']=='修改' for r in data['rows']))+' 项修改，可写入相机并保存。' if data['ready'] else '暂不能写入：'+'；'.join(data['errors']))
             self.notify('写入计划已生成，点击“写入相机并保存”执行。' if data['ready'] else '暂不能写入：'+'；'.join(data['errors']),not data['ready'])
         elif action=='mfa':
-            self.last_report=data;self.invalidate_preview();self.snapshot=data.get('after');self.geometry=None;self.output_caps={}
-            self.refresh_output_choices();self.refresh_preset_comparison();self.log.setPlainText(json.dumps(data,ensure_ascii=False,indent=2));self.result_tabs.setCurrentIndex(3)
+            self.last_report=data;self.invalidate_preview();self.snapshot=data.get('after');self.geometry=None;self.output_caps={};self.line_read_at=None
+            self.refresh_output_choices();self.render_line_panel();self.refresh_preset_comparison();self.log.setPlainText(json.dumps(data,ensure_ascii=False,indent=2));self.result_tabs.setCurrentIndex(3)
             actual={r['entry']['key']:r['value'] for r in (self.snapshot or {}).get('rows',[]) if not r['entry']['selectors']}
             self.write_status.setText('MFA文件写后核对一致，已发送加载；加载完成状态尚未确认。')
             self.notify('MFA文件核对一致；当前读数 Height='+str(actual.get('Height','未读到'))+'，ExposureTime='+str(actual.get('ExposureTime','未读到'))+'。请读取并对比设备参数。')
         else:
-            self.last_report=data;self.invalidate_preview();self.snapshot=None;self.output_caps={}
-            self.refresh_output_choices();self.refresh_preset_comparison();self.log.setPlainText(json.dumps(data,ensure_ascii=False,indent=2));self.result_tabs.setCurrentIndex(3)
+            self.last_report=data;self.invalidate_preview();self.snapshot=None;self.output_caps={};self.line_read_at=None
+            self.refresh_output_choices();self.render_line_panel();self.refresh_preset_comparison();self.log.setPlainText(json.dumps(data,ensure_ascii=False,indent=2));self.result_tabs.setCurrentIndex(3)
             self.write_status.setText('写入并读回通过；已保存UserSet1并设为默认。再次修改需重新生成计划。')
             self.device_status.setText(data['device']['model']+' · '+data['device']['serial']+' · 写入及读回完成')
             self.notify('写入及读回完成；已保存 UserSet1、重新加载核对，并设为默认用户集。')
@@ -1184,19 +1645,20 @@ class CameraPage(QWidget):
         self.write_status.setText('操作未完成：'+text)
         if not self.snapshot:self.device_status.setText('设备操作未完成，请重新读取。')
         if report:
-            self.snapshot=None;self.output_caps={};self.refresh_output_choices();self.refresh_preset_comparison();self.last_report=report;self.log.setPlainText(json.dumps(report,ensure_ascii=False,indent=2));self.result_tabs.setCurrentIndex(3)
+            self.snapshot=None;self.output_caps={};self.line_read_at=None;self.refresh_output_choices();self.render_line_panel();self.refresh_preset_comparison();self.last_report=report;self.log.setPlainText(json.dumps(report,ensure_ascii=False,indent=2));self.result_tabs.setCurrentIndex(3)
         self.notify(text,True)
 
     def stopped(self):
         job=self.worker;self.worker=None;job.deleteLater();self.form_panel.setEnabled(True);self.devices_bar.setEnabled(True);self.progress.hide();self.enable_fields();self.update_actions()
         self.files_button.setEnabled(True);self.connection_button.setEnabled(True);self.language_box.setEnabled(True)
+        self.schedule_io()
 
     def notify(self,text,error=False):
         from diagnostic_log import event
         if text:event('camera','message',text=text,error_event=error)
         self.message.setText(text);self.message.setVisible(bool(text));self.message.setProperty('error',error);self.message.style().unpolish(self.message);self.message.style().polish(self.message)
 
-    def is_busy(self):return self.worker is not None
+    def is_busy(self):return self.worker is not None or self.queued_job is not None
 
     def open_config(self):
         path,_=QFileDialog.getOpenFileName(self,'打开相机配置','','JSON (*.json)')
@@ -1206,6 +1668,28 @@ class CameraPage(QWidget):
             self.load_settings(settings_from_dict(json.loads(Path(path).read_text(encoding='utf-8-sig'))))
             if self.settings().line_y_source=='legacy':self.advanced_button.setChecked(True)
         except Exception as exc:self.notify(str(exc),True)
+
+    def load_reference_config(self):
+        device=self.connected_device()
+        if device and model_identity(device.get('model'))!=model_identity(self.reference_config.camera_model_id):
+            self.notify('这份工位配置适用于 MV-CL024-91GM，请先选择对应型号的设备。',True)
+            return
+        self.load_settings(self.reference_config)
+        self.notify('已载入 MV-CL024-91GM 工位配置。')
+
+    def load_cs050_field_reference(self):
+        profile=model_preset(self.preset_model()) or {}
+        if not profile.get('field_reference'):
+            self.notify('请先选择 MV-CS050-60GM 或 MV-CS050-60GC。',True)
+            return
+        model=profile['model']
+        pages=preset_defaults(model)
+        values={}
+        for page in ('material','trigger','io','imaging'):
+            values.update(pages[page][0]['values'])
+        self.load_settings(replace(self.settings(validate=False),**values))
+        detail='；'.join(self.plan['blocking']) if self.plan else self.message.text()
+        self.notify(f'已载入 {model} 现场设置。'+detail,bool(detail))
 
     def save_config(self):
         try:
@@ -1218,7 +1702,15 @@ class CameraPage(QWidget):
         if not path:return
         try:
             if Path(path).stat().st_size>1_000_000:raise CameraError('MFS超过1MB。')
-            s,count=import_mfs_text(Path(path).read_text(encoding='utf-8-sig'),self.settings());self.load_settings(s)
+            base=self.settings(validate=False)
+            model=model_preset(Path(path).stem.partition('_')[0])
+            if model and model['kind']=='area' and model_identity(base.camera_model_id)!=model_identity(model['model']):
+                if self.connected_device():raise CameraError('该 MFS 属于 '+model['model']+'，请切换到对应相机再载入。')
+                pages=preset_defaults(model['model'])
+                values={'line_inverters':{}}
+                for page in ('material','trigger','io'):values.update(pages[page][1]['values'])
+                base=replace(base,**values)
+            s,count=import_mfs_text(Path(path).read_text(encoding='utf-8-sig'),base);self.load_settings(s)
             self.notify('已解析 '+str(count)+' 项参考记录；只采用已支持字段。P/R、FOV、计数倍率和工位尺寸仍需现场给定。')
         except Exception as exc:self.notify(str(exc),True)
 

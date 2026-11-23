@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 
 project = Path(SPECPATH).parent
+annotation = project / 'annotation_bridge'
 system_icu = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'icuuc.dll'
 if not system_icu.is_file():
     raise RuntimeError('This portable build requires Windows system ICU (Windows 10/11).')
@@ -18,7 +19,15 @@ a = Analysis(
            (str(project / 'assets' / 'chevron-down.svg'), 'assets'),
            (str(project / 'assets' / 'plus.svg'), 'assets'),
            (str(project / 'assets' / 'minus.svg'), 'assets'),
-           (str(project / 'vm_bridge' / 'SolScriptHost.cs'), 'vm_bridge')],
+           (str(project / 'assets' / 'camera-reference-cl024-91gm.json'), 'assets'),
+           (str(project / 'assets' / 'shipping-catalog.json'), 'assets'),
+           (str(project / 'vm_bridge' / 'SolScriptHost.cs'), 'vm_bridge'),
+           (str(annotation / 'XiaomiPenBridge.apk'), 'annotation_bridge'),
+           (str(annotation / 'SHA256SUMS.txt'), 'annotation_bridge'),
+           (str(annotation / 'README.md'), 'annotation_bridge'),
+           (str(annotation / 'docs'), 'annotation_bridge/docs'),
+           (str(annotation / 'platform-tools'), 'annotation_bridge/platform-tools'),
+           (str(annotation / 'windows' / 'AnnotationHost.exe'), 'annotation_bridge/windows')],
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],

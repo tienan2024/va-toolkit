@@ -12,14 +12,16 @@ class StartupWindowTests(unittest.TestCase):
         app=QApplication.instance() or QApplication([]);shows=[]
         class Probe(QObject):
             def eventFilter(self,obj,event):
-                if isinstance(obj,QWidget) and obj.isWindow() and event.type()==QEvent.Type.Show:shows.append(obj.metaObject().className())
+                if (isinstance(obj,QWidget) and obj.isWindow() and obj.graphicsProxyWidget() is None
+                        and event.type()==QEvent.Type.Show):
+                    shows.append(obj.metaObject().className())
                 return False
         probe=Probe();app.installEventFilter(probe);w=None
         try:
             w=ToolboxWindow();self.assertEqual(shows,[])
             for _,cell,_ in w.camera.parameter_form.entries:self.assertIs(cell.parentWidget(),w.camera.parameter_form.widget)
             w.show()
-            for page in (0,3,1,2):w.select_page(page);QTest.qWait(100)
+            for page in (0,3,1,2,4,5):w.select_page(page);QTest.qWait(100)
             self.assertEqual(shows,['ToolboxWindow'])
         finally:
             app.removeEventFilter(probe)

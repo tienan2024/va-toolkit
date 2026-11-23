@@ -98,7 +98,7 @@ class TriggerChainDesktopTests(unittest.TestCase):
                 self.assertEqual(page.trigger_help.text(),'Line2 → FrequencyConverter → LineStart.')
                 page.camera_type.setCurrentIndex(page.camera_type.findData('area5mp'));page.recalculate();self.app.processEvents()
                 self.assertTrue(all(not page.controls[k].isVisible() for k in FIELDS))
-                self.assertEqual(page.trigger_help.text(),'Frame trigger only.')
+                self.assertEqual(page.trigger_help.text(),'Frame trigger · FrameStart')
             finally:page.close();self.app.processEvents()
 
 

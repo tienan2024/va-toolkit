@@ -89,9 +89,11 @@ class CanvasEditingTests(unittest.TestCase):
         self.assertEqual(canvas.height(), area.height())
         self.assertEqual(canvas.verticalScrollBar().maximum(), 0)
         self.assertGreater(d.workspace_area.verticalScrollBar().maximum(), 0)
-        self.assertAlmostEqual(canvas.height()/canvas.width(), 900/400, delta=.08)
+        self.assertEqual(area.height(), d.workspace_area.viewport().height() * 2 // 3)
         self.assertEqual(canvas.image.size, (400, 900))
-        d.workspace_area.verticalScrollBar().setValue(80)
+        scrollbar = d.workspace_area.verticalScrollBar()
+        scrollbar.setValue(80)
+        before_drag = scrollbar.value()
         canvas.set_mode('polygon')
         canvas.draft = [(50, 50), (100, 50), (90, 80)]
         start = canvas.mapFromScene(QPointF(60, 60))
@@ -99,7 +101,7 @@ class CanvasEditingTests(unittest.TestCase):
         QTest.mouseMove(canvas.viewport(), start + QPointF(45, 45).toPoint(), 20)
         QTest.mouseRelease(canvas.viewport(), Qt.MouseButton.RightButton, pos=start + QPointF(45, 45).toPoint())
         self.assertEqual(len(canvas.draft), 3)
-        self.assertLess(d.workspace_area.verticalScrollBar().value(), 80)
+        self.assertLess(scrollbar.value(), before_drag)
         self.assertTrue(canvas.auto_fit)
         self.assertIsNone(QApplication.activePopupWidget())
         QTest.mouseClick(canvas.viewport(), Qt.MouseButton.RightButton, pos=start)
@@ -113,7 +115,7 @@ class CanvasEditingTests(unittest.TestCase):
         for _ in range(5):self.app.processEvents()
         self.assertEqual(area.height(), 180)
 
-    def test_all_three_images_fit_width_and_move_following_controls_down(self):
+    def test_all_three_images_fit_available_width_and_bounded_height(self):
         d=self.d;heights=[]
         for canvas,size in ((d.ok_canvas,(200,1600)),(d.ng_canvas,(1600,200)),(d.preview_canvas,(400,700))):
             canvas.set_image(Image.new('L',size,180))
@@ -123,7 +125,8 @@ class CanvasEditingTests(unittest.TestCase):
             area=next(a for a in d.findChildren(CanvasArea) if a.canvas is canvas)
             content=d.workspace_area.widget()
             bottom=canvas.mapTo(content,QPoint(0,canvas.height())).y()
-            self.assertGreaterEqual(d.preview_btn.mapTo(content,QPoint()).y(),bottom)
+            self.assertLess(d.preview_btn.mapToGlobal(d.preview_btn.rect().bottomLeft()).y(),
+                            d.workspace_area.mapToGlobal(QPoint()).y())
             self.assertGreater(d.export_btn.mapTo(content,QPoint()).y(),bottom)
             self.assertEqual(canvas.verticalScrollBar().maximum(),0)
             self.assertEqual(canvas.horizontalScrollBar().maximum(),0)
@@ -133,30 +136,41 @@ class CanvasEditingTests(unittest.TestCase):
             self.assertGreaterEqual(top.x(),0);self.assertGreaterEqual(top.y(),0)
             self.assertLessEqual(end.x(),canvas.viewport().width())
             self.assertLessEqual(end.y(),canvas.viewport().height())
-            self.assertGreaterEqual(end.x()-top.x(),canvas.viewport().width()-16)
+            self.assertTrue(end.x()-top.x() >= canvas.viewport().width()-16 or
+                            end.y()-top.y() >= canvas.viewport().height()-16)
             self.assertEqual(canvas.image.size,((200,1600),(1600,200),(400,700))[index])
             heights.append(area.height())
-        self.assertGreater(heights[0],3200)
-        self.assertLess(heights[1],heights[0]//4)
+        self.assertEqual(heights[0], heights[2])
+        self.assertLessEqual(heights[0], CanvasArea.MAX_HEIGHT)
+        self.assertLess(heights[1], heights[0])
 
-    def test_preview_keeps_focus_in_defect_tool(self):
+    def test_wide_image_repeated_preview_preserves_button_and_scroll_position(self):
         d = self.d
-        d.preview_btn.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.app.processEvents()
-        d.preview()
-        self.app.processEvents()
-        focus = QApplication.focusWidget()
-        self.assertTrue(focus is d or (focus is not None and d.isAncestorOf(focus)))
-        deadline = time.monotonic()+20
-        while d.is_busy() and time.monotonic() < deadline:
-            self.app.processEvents()
-            time.sleep(.01)
-        self.app.processEvents()
-        self.assertFalse(d.is_busy())
-        self.assertIsNotNone(d.preview_result)
-        self.assertFalse(self.window.convert_nav.hasFocus())
-        self.assertTrue(d.preview_btn.hasFocus())
-        self.assertEqual(d.workspace_area.verticalScrollBar().value(),0)
+        self.window.resize(1180, 720)
+        ok = Path(self.temp.name) / 'landscape.bmp'
+        Image.new('L', (2047, 1151), 190).save(ok)
+        d.add_ok([str(ok)])
+        d.tabs.setCurrentIndex(0)
+        QTest.qWait(50)
+        scroll = d.workspace_area.verticalScrollBar()
+        scroll.setValue(min(50, scroll.maximum()))
+        position = scroll.value()
+        self.assertGreater(position, 0)
+        preview_button_top = d.preview_btn.mapToGlobal(QPoint()).y()
+        for button in (d.preview_btn, d.next_btn):
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            deadline = time.monotonic() + 20
+            while d.is_busy() and time.monotonic() < deadline:
+                QTest.qWait(10)
+            QTest.qWait(30)
+            self.assertFalse(d.is_busy())
+            self.assertIsNotNone(d.preview_result, d.message.text())
+            self.assertEqual(d.preview_result[0].size, (2047, 1151))
+            self.assertEqual(d.tabs.currentIndex(), 2)
+            self.assertTrue(button.hasFocus())
+            self.assertEqual(scroll.value(), position)
+            self.assertEqual(d.preview_btn.mapToGlobal(QPoint()).y(), preview_button_top)
+            self.assertLessEqual(d.preview_canvas.height(), d.workspace_area.viewport().height() * 2 // 3)
 
 
 if __name__ == '__main__':

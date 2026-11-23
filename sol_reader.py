@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import struct
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -90,6 +91,40 @@ def read_sol_parts(path,password=None):
     return server,version,records
 
 
+def _classification_variables(records, modules):
+    for ident, module in modules.items():
+        if module.get('Name') != 'GlobalVariableModule':
+            continue
+        record = records.get(f'{ident}-GlobalVariableModule.mdata', b'')
+        start = re.search(rb'<Root(?:\s|>)', record[:4096])
+        end = record.find(b'</Root>', start.start(), 4 * 1024 * 1024) if start else -1
+        if end < 0:
+            continue
+        try:
+            xml = record[start.start():end + len(b'</Root>')]
+            # VM 4.4 separates display groups with vertical tabs, invalid in XML 1.0.
+            xml = re.sub(rb'<GroupInfo>[^<]*</GroupInfo>', b'', xml)
+            root = xml_root(xml)
+        except SolError:
+            continue
+        for item in root.findall('VarItem'):
+            name = item.get('Name', '').strip('%').strip()
+            if item.get('Type') == 'string' and '次品分类' in name:
+                yield {'name': name, 'value': (item.findtext('Value') or '').strip()}
+
+
+def classification_groups(variables, flow):
+    def normalized(name):
+        return ''.join(c for c in unicodedata.normalize('NFKC', name).casefold() if c.isalnum())
+
+    key = '次品分类'
+    flow_key = normalized(flow)
+    scoped = [item for item in variables
+              if flow_key and normalized(item['name']) in (flow_key + key, key + flow_key)]
+    common = [item for item in variables if item['name'] == key]
+    return scoped, common
+
+
 def sol_metadata(path,server,version,records):
     path=Path(path)
     modules={n.get('Index'):dict(n.attrib) for n in server.findall('.//ModuleBase/Module')}
@@ -105,7 +140,8 @@ def sol_metadata(path,server,version,records):
         ports=_ports(records[name]);pid=owners.get(ident)
         scripts.append({'id':ident,'name':meta.get('DisplayName','脚本'+ident),
                         'flow_id':pid or '', 'flow':procedures.get(pid,'未归属流程'),**ports})
-    return {'path':str(path.resolve()),'frame_version':version,'scripts':scripts,'read_only':True}
+    return {'path':str(path.resolve()),'frame_version':version,'scripts':scripts,'read_only':True,
+            'classification_variables':list(_classification_variables(records,modules))}
 
 
 def read_sol(path,password=None):

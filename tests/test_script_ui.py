@@ -1,6 +1,5 @@
 from pathlib import Path
 import sys
-import tempfile
 import time
 import unittest
 
@@ -24,9 +23,9 @@ class ScriptDesktopTests(unittest.TestCase):
     def test_product_workflow_real_csharp_four_outputs_and_regression(self):
         w=ToolboxWindow();w.show();w.select_page(2);p=w.script;self.app.processEvents()
         try:
-            self.assertTrue(w.script_nav.isChecked());self.assertEqual(w.pages.count(),4)
+            self.assertTrue(w.script_nav.isChecked());self.assertEqual(w.pages.count(),6)
             p.tabs.setCurrentIndex(1);p.ai_result.setCurrentIndex(1);p.labels.setPlainText('污点，胶滴，接头')
-            p.start_test('frame');self.assertTrue(p.is_busy());self.assertFalse(p.save_cs_button.isEnabled())
+            p.start_test('frame');self.assertTrue(p.is_busy());self.assertFalse(p.stage_button.isEnabled())
             # Closing during a compiler job must leave the window and worker alive.
             w.close();self.assertTrue(w.isVisible());self.wait(p)
             self.assertEqual(p.output_values.item(0,2).text(),'0|0|1|1|1')
@@ -41,7 +40,7 @@ class ScriptDesktopTests(unittest.TestCase):
             w.grab().save(str(ROOT/'verification/script_config_1440.png'))
         finally:w.close();self.app.processEvents()
 
-    def test_no_ai_custom_product_reorder_config_and_export(self):
+    def test_no_ai_custom_product_reorder_config(self):
         w=ToolboxWindow();w.show();w.select_page(2);p=w.script
         try:
             c=default_config();c['product']='无AI产品';c['use_ai']=False;c['types']=['折角','污点'];c['aliases']=[]
@@ -53,8 +52,6 @@ class ScriptDesktopTests(unittest.TestCase):
             p.ngtype_text.setText(' 污点 - 折角 ');p.refresh()
             self.assertEqual(p.config['types'],['污点','折角'])
             self.assertEqual(p.output_values.item(0,2).text(),'等待测试')
-            with tempfile.TemporaryDirectory() as folder:
-                p.save_cs(str(Path(folder)/'UserScript.cs'))
-                self.assertEqual([f.name for f in Path(folder).iterdir()],['UserScript.cs'])
+            self.assertFalse(p.stage_button.isEnabled())
             p.signals.item(0,0).setText('aiResult');self.assertIsNone(p.refresh());self.assertEqual(p.sources,{})
         finally:w.close();self.app.processEvents()

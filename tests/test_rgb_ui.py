@@ -5,15 +5,16 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image, ImageDraw
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from toolbox import ToolboxWindow
-from engine import save_recipe
+from engine import load_image, save_recipe
 
 
 class RGBDesktopTests(unittest.TestCase):
@@ -28,6 +29,66 @@ class RGBDesktopTests(unittest.TestCase):
             self.app.processEvents();time.sleep(.01)
         self.app.processEvents()
         self.assertFalse(target.is_busy())
+
+    def test_convert_selected_images_and_resume_recipe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            copies = root / 'copies'
+            copies.mkdir()
+            ok = root / 'ok.bmp'
+            Image.new('L', (120, 100), 190).save(ok)
+            ng = root / 'ng.bmp'
+            original = Image.new('RGB', (100, 100), (220, 180, 130))
+            ImageDraw.Draw(original).rectangle((30, 30, 65, 65), fill=(45, 55, 65))
+            original.save(ng)
+            untouched = ng.read_bytes()
+            window = ToolboxWindow()
+            window.show()
+            window.select_page(1)
+            defect = window.defect
+            try:
+                defect.add_ok([str(ok)])
+                defect.add_ng([str(ng)])
+                defect.set_asset([(25,25), (75,25), (75,75), (25,75)])
+                defect.set_roi([(10,10), (100,10), (100,85), (10,85)])
+                mask = defect.asset.mask.tobytes()
+                roi = defect.roi_regions()
+                menus = [button.menu() for button in defect.controls.findChildren(QPushButton)
+                         if button.text() == '转换颜色格式']
+                ok_menu, ng_menu = menus
+                with patch.object(QFileDialog, 'getExistingDirectory', return_value=str(copies)):
+                    ng_menu.actions()[0].trigger()
+                self.wait(defect)
+                self.assertEqual(defect.asset.pixels.mode, 'L', defect.message.text())
+                self.assertEqual(defect.asset.mask.tobytes(), mask)
+                self.assertEqual(defect.roi_regions(), roi)
+                self.assertEqual(ng.read_bytes(), untouched)
+                self.assertEqual(defect.asset.provenance['original_source_ng'], str(ng))
+                self.assertEqual(load_image(defect.ng_path).tobytes(), original.convert('L').tobytes())
+                defect.preview()
+                self.wait(defect)
+                self.assertEqual(defect.preview_result[0].mode, 'L')
+                recipe = root / 'pool.json'
+                defect.save_recipe_to(recipe)
+                defect.apply_recipe(str(recipe))
+                self.assertEqual(defect.ng_image.mode, 'L')
+                self.assertTrue(defect._has_full_ng())
+                with patch.object(QFileDialog, 'getExistingDirectory', return_value=str(copies)):
+                    ok_menu.actions()[-1].trigger()
+                    self.wait(defect)
+                    ng_menu.actions()[0].trigger()
+                    self.wait(defect)
+                self.assertEqual(defect.ok_canvas.image.mode, 'RGB')
+                self.assertEqual(defect.asset.pixels.mode, 'RGB')
+                self.assertEqual(len(set(defect.asset.pixels.getpixel((20, 20)))), 1)
+                self.assertEqual(defect.asset.reference_rgb, (defect.asset.reference_gray,) * 3)
+                self.assertEqual(defect.asset.mask.tobytes(), mask)
+                defect.preview()
+                self.wait(defect)
+                self.assertEqual(defect.preview_result[0].mode, 'RGB')
+            finally:
+                window.close()
+                self.app.processEvents()
 
     def test_rgb_conversion_handoff_preview_export_and_recipe(self):
         with tempfile.TemporaryDirectory() as folder:

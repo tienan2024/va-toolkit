@@ -13,6 +13,8 @@ def resolve_fixed_values(settings,fixed,decimals,limits=None):
     if not fixed or settings.framing_source=='legacy':return settings
     initial=replace(settings,**fixed)
     preferred='distance' if 'working_distance_mm' in fixed else initial.framing_source
+    if initial.kind=='area' and preferred=='distance':
+        return replace(initial,framing_source='distance')
     directions=[preferred,'distance' if preferred=='material' else 'material']
     evaluated=False;first_error=None
     for source in directions:

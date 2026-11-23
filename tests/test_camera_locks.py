@@ -14,6 +14,7 @@ class CameraFixedValueTests(unittest.TestCase):
 
     def setUp(self):
         self.w=ToolboxWindow();self.w.show();self.w.select_page(3);self.p=self.w.camera
+        self.p.load_settings(workflow_settings())
         for _ in range(8):self.app.processEvents()
 
     def tearDown(self):self.w.close();self.app.processEvents()

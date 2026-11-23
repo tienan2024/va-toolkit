@@ -23,6 +23,8 @@ class NodeUnavailable(CameraError):
 def trace_node(method):
     @wraps(method)
     def traced(self,key,*args):
+        if not self.trace_enabled:
+            return method(self,key,*args)
         context=dict(getattr(self,'_trace_selectors',{}))
         try:
             result=method(self,key,*args)
@@ -138,7 +140,8 @@ def enumerate_cameras(directory=None):
 
 
 class Camera:
-    def __init__(self,handle,sdk,params,device):self.handle=handle;self.sdk=sdk;self.p=params;self.device=device
+    def __init__(self,handle,sdk,params,device,trace=True):
+        self.handle=handle;self.sdk=sdk;self.p=params;self.device=device;self.trace_enabled=trace
 
     @trace_node
     def read(self,key,kind):
@@ -234,8 +237,8 @@ class Camera:
 
 
 @contextmanager
-def open_camera(uid,directory=None,write=False):
-    event('camera.sdk','open_requested',uid=uid,write=write,directory=directory)
+def open_camera(uid,directory=None,write=False,*,trace=True):
+    if trace:event('camera.sdk','open_requested',uid=uid,write=write,directory=directory)
     with runtime(directory) as (sdk,p):
         matches=[(d,info) for d,info in _devices(sdk,p) if d['uid']==uid]
         if len(matches)!=1:raise CameraError('目标相机不在当前设备列表或序列号不唯一，请重新枚举。')
@@ -244,9 +247,9 @@ def open_camera(uid,directory=None,write=False):
         try:
             # Never use access modes that steal another application's control.
             _check(handle.MV_CC_OpenDevice(1 if write else 3,0),'打开相机（请确认未被其他软件占用）');opened=True
-            event('camera.sdk','opened',device=device,write=write)
-            yield Camera(handle,sdk,p,device)
+            if trace:event('camera.sdk','opened',device=device,write=write)
+            yield Camera(handle,sdk,p,device,trace=trace)
         finally:
             if opened:handle.MV_CC_CloseDevice()
             handle.MV_CC_DestroyHandle()
-            event('camera.sdk','closed',uid=uid)
+            if trace:event('camera.sdk','closed',uid=uid)

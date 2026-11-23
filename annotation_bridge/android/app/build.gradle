@@ -1,0 +1,21 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'cn.field.penbridge'
+    compileSdk 34
+    useLibrary 'android.test.runner', false
+    useLibrary 'android.test.base', false
+    useLibrary 'android.test.mock', false
+    defaultConfig {
+        applicationId 'cn.field.penbridge'
+        minSdk 26
+        targetSdk 34
+        versionCode 12
+        versionName '0.6.2'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+dependencies { testImplementation 'junit:junit:4.13.2' }

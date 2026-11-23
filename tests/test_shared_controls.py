@@ -2,15 +2,65 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from PySide6.QtWidgets import QApplication,QComboBox,QStyledItemDelegate,QListView,QLineEdit,QTableWidget
-from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QApplication,QComboBox,QStyledItemDelegate,QListView,QLineEdit,QTableWidget,
+    QScrollArea,QWidget,QVBoxLayout)
+from PySide6.QtCore import QPoint,Qt
 from PySide6.QtTest import QTest
 from toolbox import ToolboxWindow
+from styled_controls import install_shared_controls
 
 
 class SharedControlTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+
+    def test_wheel_scrolls_page_or_open_list_without_switching_combo_value(self):
+        page = QScrollArea()
+        page.resize(320, 240)
+        content = QWidget()
+        content.setMinimumHeight(800)
+        layout = QVBoxLayout(content)
+        combo = QComboBox()
+        combo.addItems([str(i) for i in range(25)])
+        layout.addWidget(combo)
+        layout.addStretch()
+        page.setWidgetResizable(True)
+        page.setWidget(content)
+        install_shared_controls(page)
+        page.show()
+        self.app.processEvents()
+        try:
+            page_scroll = page.verticalScrollBar()
+            delta = QPoint(0, -120)
+            for editable in (False, True):
+                combo.setEditable(editable)
+                combo.setCurrentIndex(3)
+                for focus in (False, True):
+                    (combo if focus else page).setFocus()
+                    page_scroll.setValue(0)
+                    position = combo.mapTo(page, combo.rect().center())
+                    QTest.wheelEvent(page.windowHandle(), position, delta)
+                    self.assertEqual(combo.currentIndex(), 3)
+                    self.assertGreater(page_scroll.value(), 0)
+
+            page_scroll.setValue(0)
+            combo.setEditable(False)
+            QTest.keyClick(combo, Qt.Key.Key_Down)
+            self.assertEqual(combo.currentIndex(), 4)
+            combo.showPopup()
+            self.app.processEvents()
+            view = combo.view()
+            list_scroll = view.verticalScrollBar()
+            list_scroll.setValue(0)
+            popup = view.window()
+            position = view.viewport().mapTo(popup, view.viewport().rect().center())
+            QTest.wheelEvent(popup.windowHandle(), position, delta)
+            self.assertGreater(list_scroll.value(), 0)
+            self.assertEqual(page_scroll.value(), 0)
+            self.assertEqual(combo.currentIndex(), 4)
+        finally:
+            page.close()
+            self.app.processEvents()
 
     def test_all_pages_use_shared_popup_without_changing_item_data(self):
         window=ToolboxWindow();window.show()

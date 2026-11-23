@@ -10,7 +10,7 @@ import sys
 import uuid
 
 from PIL import Image
-from PySide6.QtCore import Qt, QPointF, QRectF, QSize, QThread, Signal, QUrl, QTimer
+from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, QSize, QThread, Signal, QUrl, QTimer
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QImage,
                            QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QIcon)
 from shiboken6 import isValid
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
     QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QAbstractSpinBox, QMenu, QLayout)
 
-from engine import (Asset, Settings, SynthesisError, VERSION, MAX_TOTAL_SAMPLES, MAX_ROI_REGIONS, extract_asset,
+from engine import (Asset, Settings, SynthesisError, VERSION, MAX_TOTAL_SAMPLES, MAX_ROI_REGIONS, convert_color_copies, extract_asset,
                     generate_batch, load_image, load_recipe, save_recipe, synthesize)
 from pool import (PoolEntry, MAX_POOL_ENTRIES, choose_sample, generate_pool_batch,
                   save_pool_recipe, load_pool_recipe)
@@ -355,8 +355,6 @@ class Canvas(QGraphicsView):
             return
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        menu.setStyleSheet('QMenu { background:#ffffff; color:#263548; border:1px solid #c8d1dd; padding:5px; }'
-                          'QMenu::item { padding:8px 18px; } QMenu::item:selected { background:#fff0e4; color:#78360e; }')
         for key, label in hits:
             action = menu.addAction('删除' + label)
             action.triggered.connect(lambda checked=False, key=key: self.delete_annotation.emit(key))
@@ -391,18 +389,27 @@ class CanvasTab(QWidget):
 
 
 class CanvasArea(QWidget):
-    """One complete width-fitted image, in the workspace's normal document flow."""
+    """Fit the image to the available width and a bounded workspace height."""
     height_changed = Signal()
+    MIN_HEIGHT = 180
+    MAX_HEIGHT = 560
 
-    def __init__(self, canvas):
+    def __init__(self, canvas, workspace_viewport):
         super().__init__()
         self.canvas = canvas
+        self.workspace_viewport = workspace_viewport
         self.pending = False
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
         layout.addWidget(canvas)
         canvas.setMinimumSize(0,0)
         canvas.image_changed.connect(self.schedule_height)
+        workspace_viewport.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if watched is self.workspace_viewport and event.type() == QEvent.Type.Resize:
+            self.schedule_height()
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -420,8 +427,11 @@ class CanvasArea(QWidget):
     def update_height(self):
         self.pending = False
         image = self.canvas.image
-        height = 180 if image is None else max(180,min(16777215,
-            math.ceil(max(1,self.width()-8)*image.height/image.width)+8))
+        height = self.MIN_HEIGHT
+        if image is not None:
+            limit = min(self.MAX_HEIGHT, self.workspace_viewport.height() * 2 // 3)
+            fitted = math.ceil(max(1, self.width()-8) * image.height / image.width) + 8
+            height = max(self.MIN_HEIGHT, min(limit, fitted))
         if self.minimumHeight()!=height or self.maximumHeight()!=height:
             self.setFixedHeight(height)
             self.height_changed.emit()
@@ -457,7 +467,7 @@ class MainWindow(QMainWindow):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._busy_focus = None
         self._canvas_layout_pending = False
-        self._preview_scroll_top = False
+        self._showing_preview = False
         if embedded:
             self.setWindowFlags(Qt.WindowType.Widget)
         self.setWindowTitle("VT 缺陷合成工具")
@@ -483,7 +493,8 @@ class MainWindow(QMainWindow):
         self._build()
         for field in self.findChildren(QAbstractSpinBox):
             field.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.setStyleSheet(STYLE)
+        if not embedded:
+            self.setStyleSheet(STYLE)
         if embedded:
             self.statusBar().hide()
         icon_path = Path(__file__).with_name("app.ico")
@@ -544,6 +555,7 @@ class MainWindow(QMainWindow):
         self.ok_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.ok_list.currentRowChanged.connect(self.show_ok)
         g.addWidget(self.ok_list)
+        g.addWidget(self.color_conversion_button(is_ng=False))
         self.ok_info = QLabel("导入同款产品的真实 OK 图，支持多选。")
         self.ok_info.setObjectName("Subtle")
         self.ok_info.setWordWrap(True)
@@ -561,6 +573,7 @@ class MainWindow(QMainWindow):
         self.ng_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.ng_list.currentRowChanged.connect(self.show_ng)
         g.addWidget(self.ng_list)
+        g.addWidget(self.color_conversion_button(is_ng=True))
         self.pool_info = QLabel("仅导入同款、位置对应的NG。未圈选素材不参与生成。")
         self.pool_info.setObjectName("Subtle")
         self.pool_info.setWordWrap(True)
@@ -665,6 +678,10 @@ class MainWindow(QMainWindow):
         left.addWidget(group)
         left.addStretch()
 
+        workspace = QWidget()
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(8, 0, 0, 0)
+        workspace_layout.setSpacing(8)
         right_widget = QWidget()
         self.workspace_area=QScrollArea()
         self.workspace_area.setFrameShape(QFrame.Shape.NoFrame)
@@ -673,7 +690,7 @@ class MainWindow(QMainWindow):
         self.workspace_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.workspace_area.setWidget(right_widget)
         right = QVBoxLayout(right_widget)
-        right.setContentsMargins(8, 0, 0, 0)
+        right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(10)
         self.tabs = QTabWidget()
         self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
@@ -713,7 +730,8 @@ class MainWindow(QMainWindow):
         self.preview_info = QLabel("尚未生成预览")
         self.preview_info.setObjectName("Subtle")
         preview_row.addWidget(self.preview_info)
-        right.addLayout(preview_row)
+        workspace_layout.addLayout(preview_row)
+        workspace_layout.addWidget(self.workspace_area, 1)
 
         export_box = QGroupBox("5  批量导出")
         export_layout = QVBoxLayout(export_box)
@@ -773,7 +791,7 @@ class MainWindow(QMainWindow):
         self.message.setWordWrap(True)
         right.addWidget(self.message)
         right.addStretch(1)
-        splitter.addWidget(self.workspace_area)
+        splitter.addWidget(workspace)
         splitter.setSizes([350, 960])
         splitter.setStretchFactor(1, 1)
         self.statusBar().showMessage(f"v{VERSION}  |  灰度 / RGB  |  VT 缺陷多边形 XML、PNG 掩膜与 JSON")
@@ -826,7 +844,7 @@ class MainWindow(QMainWindow):
         fit.setToolTip('适应窗口显示完整图像')
         row.addWidget(fit)
         layout.addLayout(row)
-        area=CanvasArea(canvas)
+        area=CanvasArea(canvas, self.workspace_area.viewport())
         area.height_changed.connect(self.schedule_canvas_layout)
         canvas.image_changed.connect(lambda c=canvas:self.canvas_image_changed(c))
         layout.addWidget(area)
@@ -841,7 +859,8 @@ class MainWindow(QMainWindow):
 
     def canvas_page_changed(self,*_):
         self.schedule_canvas_layout()
-        QTimer.singleShot(0,lambda:self.workspace_area.verticalScrollBar().setValue(0))
+        if not self._showing_preview:
+            QTimer.singleShot(0,lambda:self.workspace_area.verticalScrollBar().setValue(0))
 
     def canvas_image_changed(self,canvas):
         page=self.tabs.currentWidget()
@@ -908,6 +927,70 @@ class MainWindow(QMainWindow):
 
     def _update_message_for_tab(self):
         pass  # Tab hints live beside the canvas and do not erase job/error status.
+
+    def color_conversion_button(self, *, is_ng):
+        button = QPushButton("转换颜色格式")
+        button.setToolTip("转换所选图片并保存 BMP 副本，列表自动改用副本。")
+        menu = QMenu(button)
+        if is_ng:
+            menu.addAction("跟随当前 OK 底图", lambda: self.convert_selected_colors(True))
+            menu.addSeparator()
+        for label, mode in (("转为 8 位灰度", "L"), ("转为 24 位 RGB", "RGB")):
+            menu.addAction(label, lambda checked=False, target=mode: self.convert_selected_colors(is_ng, target))
+        button.setMenu(menu)
+        return button
+
+    def convert_selected_colors(self, is_ng, mode=None):
+        if self.is_busy():
+            return
+        if mode is None:
+            base = self.ok_canvas.image
+            if base is None:
+                self.notify("请先导入 OK 底图，并选中要匹配的底图。", True)
+                return
+            mode = base.mode
+        images = self.ng_list if is_ng else self.ok_list
+        rows = sorted(images.row(item) for item in images.selectedItems())
+        if not rows and images.currentRow() >= 0:
+            rows = [images.currentRow()]
+        if not rows:
+            self.notify("请先选择要转换的图片，可多选。", True)
+            return
+        if is_ng:
+            self._stash_ng()
+            items = [(row, self.ng_documents[row].path, self.ng_documents[row].asset) for row in rows]
+        else:
+            items = [(row, self.ok_paths[row], None) for row in rows]
+        folder = QFileDialog.getExistingDirectory(self, "选择转换后 BMP 副本的保存位置")
+        if not folder:
+            return
+        self.notify("正在转换颜色格式…")
+        self._start(lambda worker: convert_color_copies(items, mode, folder),
+                    lambda result: self.apply_color_conversion(is_ng, result))
+
+    def apply_color_conversion(self, is_ng, result):
+        if not result:
+            self.notify("所选图片已是目标颜色格式。")
+            return
+        if is_ng:
+            # The previous current item was stashed before conversion.
+            self.current_ng_index = -1
+            for row, path, asset in result:
+                doc = self.ng_documents[row]
+                doc.path, doc.asset = path, asset
+            self.show_ng(self.ng_list.currentRow())
+        else:
+            for row, path, _ in result:
+                self.ok_paths[row] = path
+                item = self.ok_list.item(row)
+                item.setText(Path(path).name)
+                item.setToolTip(path)
+            self.show_ok(self.ok_list.currentRow())
+        self.preview_result = None
+        self.preview_canvas.set_empty("颜色格式已更新，请重新生成预览。")
+        self.invalidate_preview()
+        self.tabs.setCurrentIndex(1 if is_ng else 0)
+        self.notify(f"已转换 {len(result)} 张并使用 BMP 副本：{Path(result[0][1]).parent}")
 
     def add_ok(self, paths):
         existing = {os.path.normcase(os.path.abspath(p)) for p in self.ok_paths}
@@ -1074,7 +1157,8 @@ class MainWindow(QMainWindow):
         else:
             self.asset_thumb.clear()
             self.asset_thumb.setText('在右侧NG图上圈选缺陷')
-            self.ng_info.setText(Path(doc.path).name+'\n等待圈选缺陷素材')
+            mode_label = f' · {self.ng_image.mode}' if self.ng_image is not None else ''
+            self.ng_info.setText(Path(doc.path).name + mode_label + '\n等待圈选缺陷素材')
         self.invalidate_preview();self.refresh_spatial_guides()
         if warning:
             self.notify('当前NG原图不可用：'+warning,True)
@@ -1426,10 +1510,10 @@ class MainWindow(QMainWindow):
     def _finished(self):
         worker = self.worker
         self.worker = None
+        scroll = self.workspace_area.verticalScrollBar()
+        position = scroll.value()
         self._busy(False)
-        if self._preview_scroll_top:
-            self._preview_scroll_top=False
-            QTimer.singleShot(0,lambda:self.workspace_area.verticalScrollBar().setValue(0))
+        scroll.setValue(position)
         self.open_output_btn.setEnabled(self.last_run is not None)
         if worker:
             worker.deleteLater()
@@ -1461,14 +1545,17 @@ class MainWindow(QMainWindow):
     def on_preview(self, result):
         image, mask, record = result
         self.preview_result = result
-        self.preview_canvas.set_image(image)
+        self._showing_preview = True
+        try:
+            self.preview_canvas.set_image(image)
+            self.tabs.setCurrentIndex(2)
+        finally:
+            self._showing_preview = False
         for index,box in enumerate(record.get('allowed_rois_xyxy',[])):
             self.preview_canvas.set_guide(f'roi-{index}',box,'#39dbc4',True)
         self.preview_canvas.set_guide('roi',record['allowed_roi_xyxy'],'#39dbc4',False)
         self.refresh_spatial_guides()
         self.refresh_overlay()
-        self.tabs.setCurrentIndex(2)
-        self._preview_scroll_top=True
         self.preview_info.setText(f"{image.width} × {image.height} · 种子 {record['seed']}")
         donor=record.get('pool_entry_name','当前素材')
         self.preview_info.setToolTip(f"NG来源：{donor}")
@@ -1618,7 +1705,7 @@ class MainWindow(QMainWindow):
             "3. 点击「在 NG 上框生成范围」，另框合理材料区域，按比例映射至全部 OK。\n"
             "4. 调整参数、生成预览，检查后再批量导出。\n\n"
             "暗缺陷迁移保留底图纹理，只叠加变暗效果；纹理粘贴复制素材外观。\n"
-            "OK 与 NG 素材颜色模式须一致；RGB 输出保持彩色，灰度输出保持灰度。\n"
+            "OK 与 NG 素材颜色模式须一致。选中图片后可点击「转换颜色格式」；NG 可跟随当前 OK 底图。\n"
             "绿色框限制整个缺陷；蓝色虚框参考原 NG 位置。可在 OK 上微调，过小范围会拒绝生成。\n"
             "生成时从已圈选NG中按颜色模式、范围和尺寸匹配随机选用；未圈选项不参与。\n"
             "滚轮缩放，右键按住拖动平移。多边形按 Enter 或右键单击完成，Esc 清除。\n"

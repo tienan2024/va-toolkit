@@ -3,14 +3,14 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 import json
 from pathlib import Path
-import random
 import re
 import uuid
 from vt_xml import write_vt_xml
 
 from engine import (Asset, Settings, SynthesisError, VERSION, MAX_RECIPE_BYTES,
-                    asset_dict, asset_from_dict, load_image, load_recipe,
-                    synthesize, write_json, SCHEMA, generation_counts, settings_payload)
+                    asset_dict, asset_from_dict, choice_stream, load_image, load_recipe,
+                    synthesize, with_retries, write_json, write_recipe_bytes, batch_output_root,
+                    SCHEMA, generation_counts, settings_payload)
 
 POOL_SCHEMA = 'vt-defect-pool/1'
 MAX_POOL_ENTRIES = 200
@@ -65,7 +65,7 @@ def choose_sample(base, entries, settings, seed, cancelled=None):
     settings.validate()
     validate_entries(entries)
     order=list(entries)
-    random.Random(seed).shuffle(order)
+    choice_stream(seed,'donor').shuffle(order)
     reasons=[]
     for entry in order:
         if cancelled and cancelled():
@@ -83,7 +83,10 @@ def choose_sample(base, entries, settings, seed, cancelled=None):
         if entry.rois:
             result[2]['source_rois_normalized']=[list(r) for r in entry.rois]
         return result
-    raise SynthesisError('当前OK没有可用NG素材（颜色/范围/尺寸或有效变化不匹配）。'+'；'.join(reasons[:5]))
+    if len(reasons) == 1:
+        raise SynthesisError(reasons[0])
+    more = f"\n另有 {len(reasons) - 5} 份素材未列出。" if len(reasons) > 5 else ""
+    raise SynthesisError("当前 OK 未匹配到可合成素材。\n" + "\n".join(reasons[:5]) + more)
 
 
 def save_pool_recipe(path, entries, settings, ok_paths, pending_ng_paths=()):
@@ -96,16 +99,14 @@ def save_pool_recipe(path, entries, settings, ok_paths, pending_ng_paths=()):
           'entries':[{'id':e.entry_id,'name':e.name,'roi':list(e.roi),'asset':asset_dict(e.asset),
                       **({'rois':[list(r) for r in e.rois]} if e.rois else {})} for e in entries]}
     encoded=json.dumps(data,ensure_ascii=False,indent=2).encode('utf-8')
-    if len(encoded)>MAX_RECIPE_BYTES:
-        raise SynthesisError('素材池配方超过340MB，请分池保存或缩小圈选素材。')
-    Path(path).write_bytes(encoded)
+    write_recipe_bytes(path, encoded)
 
 
 def load_pool_recipe(path):
     path=Path(path)
     if path.stat().st_size>MAX_RECIPE_BYTES:
         raise SynthesisError('配方文件过大。')
-    data=json.loads(path.read_text(encoding='utf-8'))
+    data=json.loads(path.read_text(encoding='utf-8-sig'))
     if data.get('schema')==SCHEMA:
         asset,settings,paths=load_recipe(path)
         name=Path(asset.provenance.get('source_ng','')).name or '旧配方素材'
@@ -127,6 +128,7 @@ def load_pool_recipe(path):
 
 def generate_pool_batch(ok_paths, entries, settings, output_root, progress=None, cancelled=None):
     settings.validate();validate_entries(entries)
+    root = batch_output_root(output_root)
     resolved=[Path(p).resolve() for p in ok_paths]
     if not resolved or len(set(resolved))!=len(resolved):
         raise SynthesisError('请提供非空且不重复的OK底图列表。')
@@ -139,12 +141,12 @@ def generate_pool_batch(ok_paths, entries, settings, output_root, progress=None,
         if cancelled and cancelled():
             return {'status':'cancelled','completed':0,'total':total,'run_dir':None}
         try:
-            choose_sample(load_image(path),entries,settings,settings.seed,cancelled)
+            image=load_image(path)
+            with_retries(lambda seed:choose_sample(image,entries,settings,seed,cancelled),settings.seed)
         except InterruptedError:
             return {'status':'cancelled','completed':0,'total':total,'run_dir':None}
         except SynthesisError as exc:
             raise SynthesisError(f'OK「{path.name}」匹配失败：{exc}') from exc
-    root=Path(output_root).expanduser().resolve()
     root.mkdir(parents=True,exist_ok=True)
     run=root/('run_'+datetime.now().astimezone().strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:6])
     run.mkdir(exist_ok=False)
@@ -152,7 +154,7 @@ def generate_pool_batch(ok_paths, entries, settings, output_root, progress=None,
         (run/name).mkdir()
     summary={'schema':POOL_SCHEMA,'tool_version':VERSION,'status':'running','completed':0,'total':total,
              'run_dir':str(run),'synthetic':True,'matching_policy':MATCH_POLICY,
-             'pool_entries':len(entries),'donor_usage':{e.entry_id:0 for e in entries}}
+             'pool_entries':len(entries),'donor_usage':{e.entry_id:0 for e in entries},'retried_samples':0}
     summary.update(quantity_mode='total' if settings.total_samples else 'per_ok',
                    planned_ok_counts=[{'source_ok':str(p),'count':n} for p,n in zip(resolved,counts)])
     write_json(run/'summary.json',summary)
@@ -171,9 +173,10 @@ def generate_pool_batch(ok_paths, entries, settings, output_root, progress=None,
                     if cancelled and cancelled():
                         summary['status']='cancelled';return summary
                     try:
-                        output,mask,record=choose_sample(base,entries,settings,settings.seed+done,cancelled)
+                        output,mask,record=with_retries(lambda seed:choose_sample(base,entries,settings,seed,cancelled),settings.seed+done)
                     except InterruptedError:
                         summary['status']='cancelled';return summary
+                    summary['retried_samples']+='seed_retries' in record
                     stem=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',path.stem)[:80]
                     name=f'{stem}_syn_{done+1:06d}'
                     record.update(source_ok=str(path),split_group=str(path),image=f'images/{name}.bmp',

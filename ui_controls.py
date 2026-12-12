@@ -1,6 +1,11 @@
 """Compact native tool strips with an animated selection marker."""
 from PySide6.QtCore import Signal,QPropertyAnimation,QEasingCurve,QRect,QTimer,QAbstractAnimation
-from PySide6.QtWidgets import QWidget,QPushButton,QHBoxLayout,QButtonGroup
+from PySide6.QtWidgets import QApplication,QWidget,QPushButton,QHBoxLayout,QButtonGroup
+
+
+def unattended():
+    """Offscreen runs (tests, the package self-check) have nobody to answer a dialog, and keep no drafts."""
+    return QApplication.platformName()=='offscreen'
 
 
 class ModeStrip(QWidget):

@@ -12,11 +12,13 @@ from script_ui import ScriptPage
 from camera_ui import CameraPage
 from shipping_ui import ShippingPage
 from annotation_ui import AnnotationPage
+from station_diagram_ui import StationDiagramPage
 from engine import VERSION
 from theme import STYLESHEETS
 from appearance import AppearanceDialog, saved_theme, save_theme
 from styled_controls import install_shared_controls, style_control
 from diagnostic_log import setup_logging,setup_qt_logging,set_state_provider,event
+from ui_controls import unattended
 
 
 def nav_icon(kind, color):
@@ -51,6 +53,12 @@ def nav_icon(kind, color):
         for height in (15,22,28):
             p.drawPoint(14,height)
             p.drawLine(19,height,27,height)
+    elif kind == 'station':
+        p.drawRoundedRect(14,6,12,9,2,2)
+        p.drawLine(20,15,20,28)
+        p.drawLine(9,28,31,28)
+        p.drawRoundedRect(6,20,7,4,1,1)
+        p.drawRoundedRect(27,20,7,4,1,1)
     elif kind == 'pen':
         p.drawRoundedRect(6,7,27,26,3,3)
         p.drawLine(13,27,16,20)
@@ -111,7 +119,8 @@ class ToolboxWindow(QMainWindow):
         self.camera_nav = self.nav_button('相机参数','camera',lambda:self.select_page(3))
         self.shipping_nav = self.nav_button('发货清单','shipping',lambda:self.select_page(4))
         self.annotation_nav = self.nav_button('平板标注','pen',lambda:self.select_page(5))
-        for button in (self.convert_nav,self.defect_nav,self.script_nav,self.camera_nav,self.shipping_nav,self.annotation_nav):
+        self.station_nav = self.nav_button('工位示意图','station',lambda:self.select_page(6))
+        for button in (self.convert_nav,self.defect_nav,self.script_nav,self.camera_nav,self.shipping_nav,self.station_nav,self.annotation_nav):
             bar.addWidget(button)
         bar.addStretch()
         self.nav_utility = []
@@ -153,18 +162,22 @@ class ToolboxWindow(QMainWindow):
         top.addWidget(self.camera.io_status_bar)
         self.shipping = ShippingPage()
         self.annotation = AnnotationPage()
+        self.station = StationDiagramPage()
         self.pages.addWidget(self.converter)
         self.pages.addWidget(self.defect)
         self.pages.addWidget(self.script)
         self.pages.addWidget(self.camera)
         self.pages.addWidget(self.shipping)
         self.pages.addWidget(self.annotation)
+        self.pages.addWidget(self.station)
         self.converter.send_to_defects.connect(self.receive_ok)
         body.addWidget(self.pages,1)
         root.addWidget(content,1)
         self.select_page(0)
         self.refresh_theme_details()
         set_state_provider(self.diagnostic_state)
+        from update_ui import UpdateController
+        self.updates = UpdateController(self)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -242,6 +255,7 @@ class ToolboxWindow(QMainWindow):
         self.camera_nav.setChecked(index==3)
         self.shipping_nav.setChecked(index==4)
         self.annotation_nav.setChecked(index==5)
+        self.station_nav.setChecked(index==6)
         if index == 0:
             self.page_title.setText('尺寸与原点')
             self.page_description.setText('统一图像尺寸，保持像素比例与左上角坐标。')
@@ -260,6 +274,9 @@ class ToolboxWindow(QMainWindow):
         elif index == 5:
             self.page_title.setText('平板标注')
             self.page_description.setText('用 spacedesk 显示画面，通过 USB 将平板的笔和触摸传给 Windows。')
+        elif index == 6:
+            self.page_title.setText('工位示意图')
+            self.page_description.setText('摆放部件、建立安装配合，核对角度与距离。')
 
     def receive_ok(self, paths):
         if self.defect.is_busy():
@@ -270,23 +287,58 @@ class ToolboxWindow(QMainWindow):
         self.defect.tabs.setCurrentIndex(0)
 
     def help(self):
-        QMessageBox.information(self,'VT STUDIO 图像工具箱',
-            '尺寸与原点\n选择图片文件夹 → 设置目标宽高和填充颜色 → 检查预览 → 开始转换。\n'
-            '沿用 VT Studio 5.0 原转换核心，固定左上角 (0,0)，仅处理右侧与下方。\n'
-            'XML 可原样复制，点集坐标不会转换。\n\n'
-            '缺陷合成\n导入 OK → 打开 NG 并圈选 → 设置允许区域和参数 → 预览 → 批量生成。\n'
-            '可将转换结果明确作为 OK 底图送入缺陷合成。\n\n'
-            '脚本生成与测试\n打开 SOL、选择脚本 → 导入变量和次品分类 → 测试、暂存或应用到 SOL。\n'
-            '可读取SOL变量并自动应用到方案副本，或按清单手工配置。\n\n'
-            '相机参数\n选择相机及固定镜头 → 填材料宽长与横向总余量 → 计算视野/工作距离及规划精度 → 推荐图高与周期整数倍频。\n'
-            '图高与Z周期总行触发数分开，并保留周期空档。周期行数够用不代表实际无拉伸，需原始产品图或周期走料标定。专业标定/IO/成像在更多参数中；设备写入仍需有效对比。\n\n'
-            '发货清单\n在接线画布上编辑各节点的配件和数量。拖动标题移动节点，双击标题放大编辑。检查缺件后导出发货明细与备料汇总。\n\n'
-            '平板标注\n启动接收或通过 USB 安装并连接 Android 平板。在页内查看配对码、输入测试和连接诊断。\n\n'
-            '原图不覆盖，每个批次单独保存。\n'
-            '支持VT缺陷检测原生多边形XML；轮廓与PNG掩膜对应，JSON保留来源。')
+        page = self.pages.currentIndex()
+        if page == 1:
+            self.defect.help()
+            return
+        if page == 5:
+            self.annotation.tabs.setCurrentIndex(self.annotation.tabs.count() - 1)
+            return
+        guides = {
+            0: ('尺寸与原点', '选择图片文件夹，设置目标宽高和填充颜色，检查预览后开始转换。XML 可随图原样复制。'),
+            2: ('脚本生成与测试', '打开 SOL 并选择脚本，导入变量和次品分类。离线测试通过后可暂存或编译并另存方案。'),
+            3: ('相机参数', '选择相机并填写材料尺寸与工作距离。线扫在「倍分频」填写编码器条件，生成计划后再写入相机。'),
+            4: ('发货清单', '编辑各节点的配件和数量。方案可先保存草稿，校验缺件后导出 Excel。'),
+            6: ('工位示意图', '从左侧添加部件。开启自动配合后，靠近匹配的安装面、轴孔或光杆时松开鼠标即可对齐。已装配的相机和光源可沿杆滑动或转动。两点测距可选镜头中心、料面落点或安装点。保存 JSON 可继续编辑，导出 PNG 可用于沟通安装位置。'),
+        }
+        if page in guides:
+            title, body = guides[page]
+            QMessageBox.information(self, title, body)
+
+    def unsaved_work(self):
+        """(page index, text) for work that closing the window would discard."""
+        items=[]
+        if self.defect.has_unsaved_work():
+            items.append((1,'缺陷合成：圈选的素材、生成范围或合成参数改动后还没有保存到配方，也没有批量导出。'))
+        modules=self.script.unsaved_modules()
+        if modules:
+            items.append((2,f'脚本生成与测试：{modules} 个脚本模块的修改或暂存还没有应用到 SOL，它们只保存在本次运行中。'))
+        if self.shipping.unsaved_on_close():
+            items.append((4,'发货清单：当前改动尚未保存到草稿，也未导出 Excel。'))
+        if self.station.has_unsaved_work():
+            items.append((6,'工位示意图：当前修改尚未保存到工位图文件。'))
+        return items
+
+    def confirm_close(self):
+        items=self.unsaved_work()
+        if not items or unattended():
+            return True
+        self.select_page(items[0][0])
+        return self.ask_close('\n'.join(text for _,text in items)+'\n\n关闭后这些内容会丢失。')
+
+    def ask_close(self,text):
+        box=QMessageBox(QMessageBox.Icon.Warning,'关闭 VT STUDIO 工具箱',text,QMessageBox.StandardButton.NoButton,self)
+        close=box.addButton('仍要关闭',QMessageBox.ButtonRole.DestructiveRole)
+        keep=box.addButton('取消',QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep);box.setEscapeButton(keep);box.exec()
+        return box.clickedButton() is close
 
     def closeEvent(self, event):
-        if self.converter.is_busy() or self.defect.is_busy() or self.script.is_busy() or self.camera.is_busy() or self.annotation.is_busy():
+        if self.station.is_busy():
+            self.select_page(6)
+            self.station.notify('SolidWorks 正在出图，请等待导出完成。', True)
+            event.ignore()
+        elif self.converter.is_busy() or self.defect.is_busy() or self.script.is_busy() or self.camera.is_busy() or self.annotation.is_busy():
             if self.converter.is_busy():
                 self.select_page(0)
                 self.converter.notify('仍在处理图片，请停止当前任务并等待结束后再关闭。',True)
@@ -306,7 +358,10 @@ class ToolboxWindow(QMainWindow):
         elif self.camera.io_worker is not None:
             self.camera.io_finished.connect(self.close,Qt.ConnectionType.SingleShotConnection)
             event.ignore()
+        elif not self.confirm_close():
+            event.ignore()
         else:
+            self.shipping.flush_draft()
             self.annotation.receiver.stop()
             self.script.variables.clear_session_password()
             if hasattr(self,'diagnostic_dialog'):self.diagnostic_dialog.close()

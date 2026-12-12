@@ -1,10 +1,13 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#275D45</item>
-        <item name="android:statusBarColor">#F3F4EC</item>
-        <item name="android:navigationBarColor">#F3F4EC</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#B5531C</item>
+        <item name="android:colorPrimary">#172332</item>
+        <item name="android:colorPrimaryDark">#172332</item>
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:statusBarColor">#172332</item>
+        <item name="android:navigationBarColor">#F5F6F8</item>
+        <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
     <string name="service_description">由你开启后，接收系统分发的非文字按键，用于笔手势检测和自定义映射；可显示右键/滚轮悬浮按钮。不读取界面内容、不截屏、不记录键盘文字。小米专用手势可能不会传给此服务。随时可在本页关闭。</string>

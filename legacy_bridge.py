@@ -16,6 +16,7 @@ import uuid
 from PIL import Image
 
 from engine import SynthesisError, write_json
+from vt_file_menu import MENU_NAME, update_converted_annotations
 
 ENGINE_SHA256 = '94a015245345ea11fe6da2f87a1be28733218d890ad2b8b1bf130006a5a6675e'
 
@@ -183,7 +184,7 @@ def convert_batch(settings: ConversionSettings, notify=None, cancelled=None):
     output.mkdir()
     record = {'schema': 'vt-toolbox-conversion/1', 'settings': asdict(settings),
               'engine_sha256': ENGINE_SHA256, 'engine_origin': 'VT Studio 5.0 embedded Windows engine',
-              'anchor': 'top_left', 'pointsets': 'copied byte-for-byte when enabled; never transformed',
+              'anchor': 'top_left', 'pointsets': 'coordinates unchanged; native VT XML paths follow the output image',
               'status': 'running', 'run_dir': str(run), 'completed': 0, 'total': len(images)}
     write_json(run/'summary.json', record)
     try:
@@ -199,6 +200,19 @@ def convert_batch(settings: ConversionSettings, notify=None, cancelled=None):
             report = run_legacy(settings, output, event_callback, cancelled)
         record['legacy_report'] = report
         record['completed'] = report['OK']
+        if settings.copy_xml:
+            pairs = ((image, output / image.name) for image in images
+                     if image.with_suffix('.xml').is_file())
+            count = update_converted_annotations(
+                pairs, output, source_root=Path(settings.input_folder).expanduser().resolve())
+            if count:
+                record['flaw_file_menu'] = f'images/{MENU_NAME}'
+                record['flaw_file_menu_count'] = count
+                event = {'type': 'log', 'message': f'已同步 VT 标注索引：{count} 张。'}
+                with (run/'events.jsonl').open('a', encoding='utf-8') as log:
+                    log.write(json.dumps(event, ensure_ascii=False)+'\n')
+                if notify:
+                    notify(event)
         record['status'] = ('cancelled' if report['Cancelled'] else
                             'partial' if report['Failed'] or report['Skipped'] else 'complete')
         record['images'] = [str(p.resolve()) for p in sorted(output.iterdir()) if p.suffix.lower() in ('.bmp','.png')]

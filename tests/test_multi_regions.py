@@ -36,6 +36,25 @@ class MultiRegionTests(unittest.TestCase):
         with self.assertRaisesRegex(SynthesisError,'所有允许范围'):
             synthesize(self.base,self.asset,replace(settings,rois=((0,0,.01,.01),)),2)
 
+    def test_donor_range_and_scale_are_independent(self):
+        # Before 7.21.0 one seed drove the donor shuffle, the range shuffle and the scale draw, so two donors
+        # with two ranges each only produced (A,0) and (B,1), and each donor missed a quarter of the scales.
+        b=Asset(Image.new('L',(12,12),90),Image.new('L',(12,12),255),190,{})
+        entries=[PoolEntry('a','A',self.asset,self.regions[0],self.regions),PoolEntry('b','B',b,self.regions[0],self.regions)]
+        settings=Settings(scale_min=.5,scale_max=1.5,rotation=0,feather=0)
+        pairs={};quarters={'a':[0]*4,'b':[0]*4}
+        for seed in range(600):
+            record=choose_sample(self.base,entries,settings,seed)[2]
+            key=(record['pool_entry_id'],record['selected_roi_index']);pairs[key]=pairs.get(key,0)+1
+            quarters[record['pool_entry_id']][min(3,int((record['scale']-.5)*4))]+=1
+        self.assertEqual(set(pairs),{('a',0),('a',1),('b',0),('b',1)})
+        self.assertTrue(all(count>=90 for count in pairs.values()),pairs)  # 150 expected each.
+        self.assertTrue(all(count>=30 for counts in quarters.values() for count in counts),quarters)  # 75 expected.
+        # The placement stream is unchanged: one asset in one range gives the same result as 7.20.0.
+        record=synthesize(self.base,self.asset,replace(settings,roi=self.regions[0]),7)[2]
+        self.assertEqual(record['placement_xyxy'],[16,54,26,64])
+        self.assertAlmostEqual(record['scale'],0.823833,places=6)
+
     def test_pool_recipe_keeps_per_donor_boxes(self):
         entry=PoolEntry('test','TEST_ONLY',self.asset,self.regions[0],self.regions)
         with tempfile.TemporaryDirectory() as folder:

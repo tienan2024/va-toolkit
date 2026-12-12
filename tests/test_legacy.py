@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
+import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
@@ -11,6 +12,7 @@ from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from legacy_bridge import ConversionSettings, convert_batch, scan_images, preview_conversion, engine_path
 from engine import SynthesisError
+from vt_xml import ROOT_TYPE
 
 
 @unittest.skipUnless(os.name=='nt','Original VT Studio engine is Windows native')
@@ -54,6 +56,33 @@ class LegacyCoreTests(unittest.TestCase):
         crop=convert_batch(replace(self.settings,width=3,height=2))
         np.testing.assert_array_equal(np.asarray(Image.open(crop['images'][0])),self.pixels[:2,:3])
         self.assertNotEqual(result['run_dir'],crop['run_dir'])
+
+    def test_vt_index_lists_only_converted_image_xml_pairs(self):
+        sub = self.input / 'series'
+        sub.mkdir()
+        name = 'TrainSeries_1_TEST.bmp'
+        source = sub / name
+        self.file.rename(source)
+        Image.fromarray(self.pixels).save(sub / 'unlabelled.bmp')
+        menu = self.input / 'FlawFileMenu.txt'
+        original_menu = f'{name};87\r\nunlabelled.bmp;88\r\nmissing.bmp;89\r\n'.encode()
+        menu.write_bytes(original_menu)
+        original_xml = f'<{ROOT_TYPE}><_ImagePath>{source}</_ImagePath></{ROOT_TYPE}>'.encode()
+        source.with_suffix('.xml').write_bytes(original_xml)
+
+        result = convert_batch(self.settings)
+        output = Path(result['run_dir']) / 'images'
+        self.assertEqual(result['flaw_file_menu_count'], 1)
+        self.assertEqual(result['flaw_file_menu'], 'images/FlawFileMenu.txt')
+        self.assertEqual((output / menu.name).read_bytes(), f'{name};87\r\n'.encode())
+        xml = ET.parse(output / source.with_suffix('.xml').name)
+        self.assertEqual(xml.findtext('_ImagePath'), str(output / name))
+        self.assertEqual(source.with_suffix('.xml').read_bytes(), original_xml)
+        self.assertEqual(menu.read_bytes(), original_menu)
+
+        disabled = convert_batch(replace(self.settings, copy_xml=False))
+        self.assertNotIn('flaw_file_menu', disabled)
+        self.assertFalse((Path(disabled['run_dir']) / 'images' / menu.name).exists())
 
     def test_flat_output_and_duplicate_names_rejected(self):
         sub=self.input/'sub';sub.mkdir()

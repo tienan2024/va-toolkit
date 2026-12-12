@@ -1,9 +1,11 @@
 """Equipment and cable canvas for the shipping list."""
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+import re
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSizeF, QSignalBlocker, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, QSizeF, QSignalBlocker, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
@@ -13,9 +15,11 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSpinBox, QStyledItemDelegate, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from shipping import ON_SITE, Material, ShippingError, ShippingLibrary, export_device_shipping, quantity, quantity_text, shipping_defaults
+from shipping import (DRAFT_SCHEMA, ON_SITE, Material, ShippingError, ShippingLibrary, default_draft_path, export_device_shipping,
+                      quantity, quantity_text, read_draft, shipping_defaults, write_draft)
 from styled_controls import style_control
 from theme import STYLESHEETS, widget_theme
+from ui_controls import unattended
 
 
 WIRE_COLORS = {
@@ -33,6 +37,10 @@ STATION_REQUIRED = tuple((name, {name}) for name in ('相机', '镜头', '相机
 CABINET_SINGLE_WIDTH = 570
 CABINET_DOUBLE_WIDTH = 1118
 STATION_COLUMN_GAP = 106
+MIN_ZOOM, MAX_ZOOM = .30, 1.65
+# Below this the card text gets too small to edit; the first view and auto layout stop here and scroll instead.
+READABLE_ZOOM = .85
+NAME_LIMIT = 60
 
 
 def material(name, model='', unit='', count=0, remark=''):
@@ -317,6 +325,18 @@ class PartTable(QTableWidget):
             for part in rows:
                 self.add_row(part)
 
+    def set_values(self, rows):
+        """Put rows back exactly as typed; a draft may hold rows that are not complete yet."""
+        with QSignalBlocker(self):
+            self.setRowCount(0)
+            for values in rows:
+                row = self.rowCount()
+                self.insertRow(row)
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    self.setItem(row, col, item)
+
     def values(self):
         for row in range(self.rowCount()):
             yield row, tuple(self.item(row, col).text().strip() for col in range(self.columnCount()))
@@ -391,9 +411,9 @@ class WorkstationPair(QFrame):
         box.setContentsMargins(8, 6, 8, 8)
         box.setSpacing(4)
         header = QHBoxLayout()
-        title = QLabel(self.title)
-        title.setObjectName('CameraSection')
-        header.addWidget(title)
+        self.title_label = QLabel(self.title)
+        self.title_label.setObjectName('CameraSection')
+        header.addWidget(self.title_label)
         self.station_label = QLabel()
         self.station_label.setObjectName('Subtle')
         header.addWidget(self.station_label)
@@ -488,6 +508,15 @@ class WorkstationPair(QFrame):
     def extension_parts(self):
         return ((self.pc_extension, '工控机电源延长线'), (self.display_extension, '显示器电源延长线'))
 
+    def set_identity(self, number, pc_name):
+        """Number and name from a saved draft; stations are bound to the number."""
+        self.number = number
+        self.title = f'配套 {number}'
+        self.title_label.setText(self.title)
+        self.pc_name = pc_name
+        self.diagram.setToolTip(pc_name)
+        self.diagram.update()
+
     def pc_caption(self):
         model = self.text(self.pc)
         if model == ON_SITE:
@@ -560,7 +589,48 @@ class EquipmentNode(QGraphicsRectItem):
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter, title)
 
 
+class WireLegend(QWidget):
+    """Short line samples, so the key reads as a legend rather than as clickable tabs."""
+    SAMPLE = 22
+
+    def __init__(self):
+        super().__init__()
+        self.setAccessibleName('线色说明')
+        self.setToolTip('实线：已配置的线缆。虚线：缺少该线缆、现场自备，或相机网线还没有指定工控机。')
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+    def entries(self):
+        return (*((text, color, False) for text, color in WIRE_COLORS.items()), ('缺线 / 自备', '#7b8a9b', True))
+
+    def sizeHint(self):
+        metrics = self.fontMetrics()
+        width = sum(self.SAMPLE + 6 + metrics.horizontalAdvance(text) + 16 for text, _, _ in self.entries())
+        return QSize(width, max(28, metrics.height() + 10))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        metrics = self.fontMetrics()
+        middle = self.height() / 2
+        ink = QColor('#c1cfde' if dark_palette(self) else '#4a5d72')
+        x = 0.0
+        for text, color, dashed in self.entries():
+            pen = QPen(QColor(color), 2.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            if dashed:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(x + 2, middle), QPointF(x + self.SAMPLE, middle))
+            x += self.SAMPLE + 6
+            painter.setPen(ink)
+            width = metrics.horizontalAdvance(text)
+            painter.drawText(QRectF(x, 0, width + 2, self.height()), Qt.AlignmentFlag.AlignVCenter, text)
+            x += width + 16
+
+
 class ShippingCanvas(QGraphicsView):
+    zoomChanged = Signal(float)
+
     def __init__(self):
         super().__init__()
         self.setScene(QGraphicsScene(self))
@@ -582,10 +652,15 @@ class ShippingCanvas(QGraphicsView):
             for x in range(int(rect.left()) // spacing * spacing, int(rect.right()) + 1, spacing):
                 painter.drawPoint(x, y)
 
-    def zoom(self, factor):
+    def set_zoom(self, value):
         current = self.transform().m11()
-        new = max(.30, min(1.65, current * factor))
-        self.scale(new / current, new / current)
+        target = max(MIN_ZOOM, min(MAX_ZOOM, value))
+        if abs(target - current) > 1e-9:
+            self.scale(target / current, target / current)
+        self.zoomChanged.emit(self.transform().m11())
+
+    def zoom(self, factor):
+        self.set_zoom(self.transform().m11() * factor)
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -596,14 +671,25 @@ class ShippingCanvas(QGraphicsView):
             return
         super().wheelEvent(event)
 
-    def fit(self, nodes):
+    def fit(self, nodes, readable=False):
+        """Show every node; with readable, never go below READABLE_ZOOM and show the top of the layout instead."""
         bounds = QRectF()
         for node in nodes:
             bounds |= node.sceneBoundingRect()
-        if not bounds.isEmpty() and self.viewport().height() > 1:
-            self.fitInView(bounds.adjusted(-24, -24, 24, 24), Qt.AspectRatioMode.KeepAspectRatio)
-            if self.transform().m11() > 1.15:
-                self.zoom(1.15 / self.transform().m11())
+        if bounds.isEmpty() or self.viewport().height() <= 1:
+            return
+        area = bounds.adjusted(-24, -24, 24, 24)
+        self.fitInView(area, Qt.AspectRatioMode.KeepAspectRatio)
+        scale = self.transform().m11()
+        if scale > 1.15:
+            self.set_zoom(1.15)
+        elif readable and scale < READABLE_ZOOM:
+            self.set_zoom(READABLE_ZOOM)
+            visible = self.viewport().height() / READABLE_ZOOM
+            top = area.center().y() if area.height() <= visible else area.top() + visible / 2
+            self.centerOn(area.center().x(), top)
+        else:
+            self.zoomChanged.emit(scale)
 
     def focus_node(self, node):
         current = self.transform().m11()
@@ -632,7 +718,7 @@ class Check:
 
 
 class ShippingPage(QWidget):
-    def __init__(self):
+    def __init__(self, draft_path=None, autosave=None):
         super().__init__()
         self.bundled_catalog, self.templates = shipping_defaults()
         self.library = ShippingLibrary()
@@ -642,13 +728,31 @@ class ShippingPage(QWidget):
         self.pairs = []
         self.wires = []
         self._moving_nodes = False
+        self._restoring = False
         self.station_number = 0
         self.exported_state = None
         self.initial_state = None
+        self.saved_state = None
         self.cabinet = self.plc = None
         self._first_view = True
+        self.check_summary = ''
         documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        self.documents = Path(documents) if documents else None
         self.destination = Path(documents or Path.home()) / 'VTStudioToolbox' / '发货清单'
+        # A partial draft implementation must not prevent the toolbox from opening.
+        # Enable persistence only when both ends of the save/restore path exist.
+        self.draft_path = Path(draft_path) if draft_path else default_draft_path()
+        save_autosave = getattr(self, 'save_autosave', None)
+        restore_autosave = getattr(self, 'restore_autosave', None)
+        requested_autosave = not unattended() if autosave is None else autosave
+        self.autosave_enabled = requested_autosave and callable(save_autosave) and callable(restore_autosave)
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.setSingleShot(True)
+        self.autosave_timer.setInterval(800)
+        if self.autosave_enabled:
+            self.autosave_timer.timeout.connect(save_autosave)
+        self.autosaved_at = None
+        self.autosave_error = ''
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -663,6 +767,15 @@ class ShippingPage(QWidget):
             label.setBuddy(field)
             header.addWidget(label)
             header.addWidget(field, stretch)
+        save_draft = getattr(self, 'save_draft_file', None)
+        open_draft = getattr(self, 'open_draft_file', None)
+        if callable(save_draft) and callable(open_draft):
+            self.draft_button = QPushButton('草稿')
+            draft_menu = QMenu(self.draft_button)
+            draft_menu.addAction('保存草稿到文件…', save_draft)
+            draft_menu.addAction('打开草稿文件…', open_draft)
+            self.draft_button.setMenu(draft_menu)
+            header.addWidget(self.draft_button)
         button(header, '新开一单', self.new_order)
         layout.addLayout(header)
 
@@ -670,16 +783,22 @@ class ShippingPage(QWidget):
         button(tools, '添加工位', self.add_station)
         button(tools, '自动布局', self.auto_layout)
         button(tools, '配件库', self.open_catalog)
-        button(tools, '缩小', lambda: self.canvas.zoom(1 / 1.2))
-        button(tools, '放大', lambda: self.canvas.zoom(1.2))
-        button(tools, '全览', self.fit_canvas)
+        tools.addSpacing(10)
+        zoom_out = button(tools, '−', lambda: self.canvas.zoom(1 / 1.2))
+        zoom_out.setToolTip('缩小（按住 Ctrl 滚动滚轮也可缩放）')
+        self.zoom_button = button(tools, '100%', lambda: self.canvas.set_zoom(1.0))
+        self.zoom_button.setToolTip('当前缩放；点击恢复 100%')
+        zoom_in = button(tools, '+', lambda: self.canvas.zoom(1.2))
+        zoom_in.setToolTip('放大（按住 Ctrl 滚动滚轮也可缩放）')
+        for widget, width in ((zoom_out, 40), (self.zoom_button, 66), (zoom_in, 40)):
+            widget.setFixedWidth(width)
+        overview = button(tools, '全览', self.overview)
+        overview.setToolTip('缩小到能看到全部节点')
         tools.addStretch()
-        for text, color in WIRE_COLORS.items():
-            key = QLabel(text)
-            key.setStyleSheet(f'QLabel {{ border-bottom: 2px solid {color}; padding: 2px 4px; }}')
-            tools.addWidget(key)
+        tools.addWidget(WireLegend())
         layout.addLayout(tools)
         self.canvas = ShippingCanvas()
+        self.canvas.zoomChanged.connect(lambda scale: self.zoom_button.setText(f'{round(scale * 100)}%'))
         self.add_alignment_menu(tools)
         layout.addWidget(self.canvas, 1)
 
@@ -691,8 +810,12 @@ class ShippingPage(QWidget):
         self.check_menu = QMenu(self.check_button)
         self.check_button.setMenu(self.check_menu)
         footer.addWidget(self.check_button)
-        self.path_button = button(footer, '导出位置', self.choose_directory)
-        self.path_button.setToolTip(str(self.destination))
+        self.path_button = QPushButton()
+        path_menu = QMenu(self.path_button)
+        path_menu.addAction('更改导出文件夹…', self.choose_directory)
+        path_menu.addAction('打开导出文件夹', self.open_directory)
+        self.path_button.setMenu(path_menu)
+        footer.addWidget(self.path_button)
         self.open_output = button(footer, '打开 Excel', self.open_last_export)
         self.open_output.hide()
         self.export_button = button(footer, '导出 Excel', self.export)
@@ -706,7 +829,10 @@ class ShippingPage(QWidget):
         layout.addWidget(self.message)
         self.project_name.textChanged.connect(self.refresh)
         self.customer.textChanged.connect(self.refresh)
+        self.show_destination()
         self.reset_canvas()
+        if self.autosave_enabled:
+            restore_autosave()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -800,7 +926,6 @@ class ShippingPage(QWidget):
             self._moving_nodes = False
         self.sync_wires()
         self.update_bounds()
-        self.fit_canvas()
 
     def refresh_theme(self):
         for node in self.nodes():
@@ -828,8 +953,14 @@ class ShippingPage(QWidget):
     def fit_canvas(self):
         if self.isVisible():
             self.update_bounds()
-            self.canvas.fit(self.nodes())
+            self.canvas.fit(self.nodes(), readable=True)
             self._first_view = False
+
+    def overview(self):
+        """Show the layout with a readable zoom floor."""
+        self.update_bounds()
+        self.canvas.fit(self.nodes(), readable=True)
+        self._first_view = False
 
     def update_bounds(self):
         bounds = self.canvas.scene().itemsBoundingRect()
@@ -1712,16 +1843,152 @@ class ShippingPage(QWidget):
                 self.cabinet_type.currentText(), self.cabinet_model.currentText(),
                 tuple(pair.draft_state() for pair in self.pairs),
                 tuple((node.title, node.host_choice.currentData() if node.host_choice else None,
-                       tuple(node.table.values())) for node in (self.cabinet, *self.stations)))
+                       tuple(node.table.values())) for node in (self.cabinet, *self.stations)),
+                tuple((node.x(), node.y()) for node in self.nodes()), self.destination)
+
+    def has_unsaved_draft(self):
+        """Check the editable content and layout against the last safe states."""
+        return self.initial_state is not None and self.draft_state() not in (
+            self.initial_state, self.exported_state, self.saved_state)
+
+    def draft_document(self):
+        def position(node):
+            return [node.x(), node.y()]
+
+        def rows(node):
+            return [list(values) for _, values in node.table.values()]
+
+        pairs = []
+        for pair in self.pairs:
+            item = {key: getattr(pair, key).currentText() for key in
+                    ('pc', 'display', 'data', 'card', 'pc_extension', 'display_extension')}
+            item.update(number=pair.number, pc_name=pair.pc_name, card_quantity=pair.card_quantity.value(),
+                        use_extension=pair.use_extension.isChecked())
+            pairs.append(item)
+        return {
+            'schema': DRAFT_SCHEMA, 'project': self.project_name.text(), 'customer': self.customer.text(),
+            'destination': str(self.destination), 'last_export': str(self.last_export or ''),
+            'exported': self.draft_state() == self.exported_state,
+            'cabinet': {'type': self.cabinet_type.currentText(), 'model': self.cabinet_model.currentText(),
+                        'rows': rows(self.cabinet), 'tab': self.cabinet_tabs.currentIndex(), 'pos': position(self.cabinet)},
+            'plc': {'self_supplied': self.plc_self.isChecked(), 'cores': self.plc_cores.value(),
+                    'needed': self.plc_needed.value(), 'length': self.plc_length.text(), 'pos': position(self.plc)},
+            'pairs': pairs,
+            'stations': [{'title': node.title, 'host': node.host_choice.currentData(),
+                          'rows': rows(node), 'pos': position(node)} for node in self.stations],
+        }
+
+    def save_draft_file(self):
+        name, _ = QFileDialog.getSaveFileName(self, '保存发货草稿', '发货草稿.json', '草稿文件 (*.json)')
+        if not name:
+            return
+        try:
+            write_draft(name, self.draft_document())
+        except (OSError, ShippingError) as error:
+            self.show_message(f'草稿保存失败 · {error}', True)
+            return
+        self.saved_state = self.draft_state()
+        self.show_message(f'已保存草稿到 {name}')
+
+    def open_draft_file(self):
+        name, _ = QFileDialog.getOpenFileName(self, '打开发货草稿', '', '草稿文件 (*.json)')
+        if not name:
+            return
+        try:
+            draft = read_draft(name)
+        except (OSError, ShippingError) as error:
+            self.show_message(f'草稿打开失败 · {error}', True)
+            return
+        if self.has_unsaved_draft() and QMessageBox.question(
+                self, '打开发货草稿', '打开后会替换当前未保存的发货清单。继续吗？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return
+        self.restore_draft(draft)
+        self.show_message(f'已打开草稿 {name}')
+
+    def restore_draft(self, draft):
+        """Restore a validated draft through the same builders the editor uses."""
+        self.reset_canvas()
+        self._restoring = True
+        try:
+            for node in list(self.stations):
+                self.canvas.scene().removeItem(node)
+                node.proxy.setWidget(None)
+                node.body.deleteLater()
+            self.stations.clear()
+            self.station_number = 0
+            self.project_name.setText(draft.get('project', ''))
+            self.customer.setText(draft.get('customer', ''))
+            if draft.get('destination'):
+                self.destination = Path(draft['destination'])
+            cabinet, plc = draft['cabinet'], draft['plc']
+            self.cabinet_type.setCurrentText(cabinet.get('type', ''))
+            self.cabinet_model.setCurrentText(cabinet.get('model', ''))
+            self.cabinet.table.set_values(cabinet.get('rows', []))
+            self.cabinet_tabs.setCurrentIndex(int(cabinet.get('tab', 0)))
+            self.plc_self.setChecked(plc.get('self_supplied', False))
+            self.plc_cores.setValue(plc.get('cores', 8))
+            self.plc_needed.setValue(plc.get('needed', 0))
+            self.plc_length.setText(plc.get('length', ''))
+            for index, values in enumerate(draft['pairs']):
+                if index:
+                    self.add_pair(initial=True)
+                pair = self.pairs[index]
+                pair.set_identity(values['number'], values['pc_name'])
+                for key in ('pc', 'display', 'data', 'card', 'pc_extension', 'display_extension'):
+                    getattr(pair, key).setCurrentText(values.get(key, ''))
+                pair.card_quantity.setValue(values.get('card_quantity', 1))
+                pair.use_extension.setChecked(values.get('use_extension', False))
+            self.pair_number = max(pair.number for pair in self.pairs)
+            for values in draft['stations']:
+                self.add_station(initial=True)
+                node = self.stations[-1]
+                node.title = values['title']
+                node.table.setAccessibleName(node.title + '配件')
+                node.host_choice.setAccessibleName(node.title + '对应工控机')
+                node.table.set_values(values.get('rows', []))
+                node.host_choice.setCurrentIndex(max(0, node.host_choice.findData(values.get('host'))))
+        finally:
+            self._restoring = False
+        self.update_pair_count()
+        self.refresh()
+        self._moving_nodes = True
+        try:
+            for node, values in zip(self.nodes(), (cabinet, plc, *draft['stations'])):
+                if values.get('pos') is not None:
+                    node.setPos(*values['pos'])
+        finally:
+            self._moving_nodes = False
+        self.station_start = max(self.cabinet.sceneBoundingRect().bottom(), self.plc.sceneBoundingRect().bottom()) + 76
+        self.sync_wires()
+        self.update_bounds()
+        self.fit_canvas()
+        self.show_destination()
+        destination = Path(draft['last_export']) if draft.get('last_export') else None
+        self.last_export = destination if destination and destination.is_file() else None
+        self.open_output.setVisible(bool(self.last_export))
+        self.saved_state = self.draft_state()
+        self.exported_state = self.saved_state if draft.get('exported', False) else None
+
+    def unsaved_on_close(self):
+        """Keep the existing close confirmation for unexported and unsaved edits."""
+        return self.has_unsaved_draft()
+
+    def flush_draft(self):
+        """Save a pending draft on close when autosave is available."""
+        if self.autosave_enabled:
+            self.autosave_timer.stop()
+            self.save_autosave()
 
     def new_order(self):
-        if self.draft_state() not in (self.initial_state, self.exported_state):
+        if self.has_unsaved_draft():
             answer = QMessageBox.question(self, '新开一单', '清空当前发货草稿并开始新单？')
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.project_name.clear()
         self.customer.clear()
-        self.last_export = self.exported_state = None
+        self.last_export = self.exported_state = self.saved_state = None
         self.open_output.hide()
         self.reset_canvas()
 
@@ -1729,7 +1996,18 @@ class ShippingPage(QWidget):
         chosen = QFileDialog.getExistingDirectory(self, '选择发货清单导出位置', str(self.destination))
         if chosen:
             self.destination = Path(chosen)
-            self.path_button.setToolTip(str(self.destination))
+            self.show_destination()
+
+    def show_destination(self):
+        name = QFontMetrics(self.path_button.font()).elidedText(str(self.destination), Qt.TextElideMode.ElideMiddle, 250)
+        self.path_button.setText('导出到 ' + name)
+        self.path_button.setToolTip(str(self.destination))
+
+    def open_directory(self):
+        if not self.destination.is_dir():
+            self.show_message('导出文件夹尚未创建。导出 Excel 后可以打开。')
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.destination)))
 
     def export(self):
         groups, checks = self.order()
@@ -1749,7 +2027,7 @@ class ShippingPage(QWidget):
         self.last_export = path
         self.exported_state = self.draft_state()
         self.open_output.show()
-        self.show_message(f'已导出 {path.name}')
+        self.show_message(f'已导出 {path}')
 
     def open_last_export(self):
         if self.last_export:

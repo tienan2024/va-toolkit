@@ -26,14 +26,14 @@ class CameraDeviceMatchTests(unittest.TestCase):
     def test_enumeration_and_switch_follow_device_keep_inputs_and_selected_uid(self):
         p=CameraPage()
         try:
-            p.controls['target_width_mm'].setValue(210);p.controls['cycle_travel_mm'].setValue(600)
+            p.controls['target_width_mm'].setValue(210);p.controls['target_length_mm'].setValue(330)
             p.controls['gain'].setValue(2.9079);p.recalculate();p.toggle_value_lock('target_width_mm',True)
             mono=self.device('MV-CL024-91GM');area=self.device('MV-CS050-60GC V5','test:area')
             self.scan(p,mono,area)
             self.assertEqual(p.camera_type.currentData(),'line2k');self.assertFalse(p.camera_type.isEnabled())
             self.assertEqual(p.settings(False).sensor_height,2)
             self.assertEqual(p.controls['target_width_mm'].value(),210);self.assertIn('target_width_mm',p.fixed_values)
-            self.assertEqual(p.controls['cycle_travel_mm'].value(),600);self.assertEqual(p.controls['gain'].value(),2.9079)
+            self.assertEqual(p.controls['target_length_mm'].value(),330);self.assertEqual(p.controls['gain'].value(),2.9079)
             p.device.setCurrentIndex(1)
             self.assertEqual(p.camera_type.currentData(),'area5mp_color');self.assertFalse(p.form_tabs.isTabVisible(1))
             self.assertEqual(p.settings(False).frame_selector,'FrameStart');self.assertEqual(p.settings(False).focal_length_mm,6)
@@ -96,7 +96,8 @@ class CameraDeviceMatchTests(unittest.TestCase):
     def test_cs050_without_v5_restores_area_settings_even_from_old_custom_config(self):
         p=CameraPage()
         try:
-            p.load_settings(replace(reference_settings(), camera_model_id='MV-CS050-60GM', height_override=3800))
+            p.load_settings(replace(reference_settings(), camera_model_id='MV-CS050-60GM',
+                                    working_distance_mm=200, framing_source='distance', height_override=3800))
             self.scan(p,self.device('MV-CS050-60GM'))
             settings=p.settings(False)
             self.assertEqual(p.camera_type.currentData(),'area5mp_standard')

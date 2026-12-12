@@ -33,6 +33,10 @@ HEADERS = {
 COLUMNS = ('序号', '配件名称', '型号', '单位', '计划数量', '本次发货', '备注')
 ON_SITE = '已存在，不需要发送'
 HEADER_SUFFIX = re.compile(r'[（(](?:整数|取整)[）)]$')
+DRAFT_SCHEMA = 'vt-shipping-draft/1'
+MAX_DRAFT_BYTES = 5_000_000
+# Generous bounds: they only stop a damaged or foreign file from building an absurd canvas.
+DRAFT_TEXT, DRAFT_ROWS, DRAFT_PAIRS, DRAFT_STATIONS = 2000, 2000, 100, 500
 
 
 @dataclass(frozen=True)
@@ -158,6 +162,136 @@ class ShippingLibrary:
             if unit not in units:
                 units.insert(0, unit)
         return catalog
+
+
+def default_draft_path():
+    """The canvas draft that is saved automatically and restored at the next start."""
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'VTStudioToolbox' / 'shipping-draft.json'
+
+
+def _draft_text(value, label):
+    if not isinstance(value, str) or len(value) > DRAFT_TEXT:
+        raise ShippingError(f'草稿中的{label}格式无效。')
+    return value
+
+
+def _draft_int(value, label, low, high):
+    if type(value) is not int or not low <= value <= high:
+        raise ShippingError(f'草稿中的{label}超出范围。')
+    return value
+
+
+def _draft_flag(value, label):
+    if type(value) is not bool:
+        raise ShippingError(f'草稿中的{label}格式无效。')
+    return value
+
+
+def _draft_rows(rows, label):
+    if not isinstance(rows, list) or len(rows) > DRAFT_ROWS or not all(
+            isinstance(row, list) and len(row) == 5 and all(isinstance(value, str) and len(value) <= DRAFT_TEXT for value in row)
+            for row in rows):
+        raise ShippingError(f'草稿中「{label}」的配件表格式无效。')
+    return rows
+
+
+def _draft_position(value, label):
+    # NaN and infinity fail the comparison as well.
+    if value is not None and (not isinstance(value, list) or len(value) != 2 or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1_000_000 for v in value)):
+        raise ShippingError(f'草稿中「{label}」的位置无效。')
+    return value
+
+
+def validate_draft(data):
+    """Check a whole canvas draft before any of it reaches the page, so a bad file changes nothing."""
+    if not isinstance(data, dict) or data.get('schema') != DRAFT_SCHEMA:
+        raise ShippingError('这不是发货清单草稿，或草稿版本不受支持。')
+    for key, label in (('project', '项目名称'), ('customer', '客户'), ('destination', '导出位置'), ('last_export', '导出文件')):
+        _draft_text(data.get(key, ''), label)
+    _draft_flag(data.get('exported', False), '导出状态')
+    cabinet = data.get('cabinet')
+    if not isinstance(cabinet, dict):
+        raise ShippingError('草稿缺少机柜。')
+    _draft_text(cabinet.get('type', ''), '柜体名称')
+    _draft_text(cabinet.get('model', ''), '柜体型号')
+    _draft_rows(cabinet.get('rows', []), '机柜')
+    _draft_position(cabinet.get('pos'), '机柜')
+    if cabinet.get('tab', 0) not in (0, 1) or isinstance(cabinet.get('tab', 0), bool):
+        raise ShippingError('草稿中的机柜页签无效。')
+    pairs = data.get('pairs')
+    if not isinstance(pairs, list) or not 1 <= len(pairs) <= DRAFT_PAIRS:
+        raise ShippingError('草稿中的工控机配套数量无效。')
+    numbers, names = set(), set()
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise ShippingError('草稿中的工控机配套格式无效。')
+        number = _draft_int(pair.get('number'), '配套编号', 1, 9999)
+        name = _draft_text(pair.get('pc_name'), '工控机名称').strip()
+        if not name or number in numbers or name.casefold() in names:
+            raise ShippingError('草稿中的工控机编号或名称为空或重复。')
+        numbers.add(number)
+        names.add(name.casefold())
+        for key in ('pc', 'display', 'data', 'card', 'pc_extension', 'display_extension'):
+            _draft_text(pair.get(key, ''), '工控机配套')
+        _draft_int(pair.get('card_quantity', 1), '采集卡数量', 1, 999)
+        _draft_flag(pair.get('use_extension', False), '电源延长线选项')
+    plc = data.get('plc')
+    if not isinstance(plc, dict):
+        raise ShippingError('草稿缺少机台 PLC。')
+    _draft_flag(plc.get('self_supplied', False), 'PLC 通讯线来源')
+    _draft_int(plc.get('cores', 8), 'PLC 发货芯数', 1, 128)
+    _draft_int(plc.get('needed', 0), 'PLC 现场需要芯数', 0, 128)
+    _draft_text(plc.get('length', ''), 'PLC 线缆长度')
+    _draft_position(plc.get('pos'), '机台 PLC')
+    stations = data.get('stations')
+    if not isinstance(stations, list) or len(stations) > DRAFT_STATIONS:
+        raise ShippingError('草稿中的工位数量无效。')
+    titles = {'机柜', '机台 PLC'}
+    for station in stations:
+        if not isinstance(station, dict):
+            raise ShippingError('草稿中的工位格式无效。')
+        title = _draft_text(station.get('title'), '工位名称').strip()
+        if not title or title in titles or title.startswith('机柜 / 配套 '):
+            raise ShippingError('草稿中的工位名称为空或重复。')
+        titles.add(title)
+        host = station.get('host')
+        if host is not None and type(host) is not int:
+            raise ShippingError(f'草稿中「{title}」的对应工控机无效。')
+        _draft_rows(station.get('rows', []), title)
+        _draft_position(station.get('pos'), title)
+    return data
+
+
+def read_draft(path):
+    path = Path(path)
+    if path.stat().st_size > MAX_DRAFT_BYTES:
+        raise ShippingError('草稿文件超过 5 MB。')
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise ShippingError('草稿文件不是有效的 JSON。') from error
+    return validate_draft(data)
+
+
+def write_draft(path, data):
+    """Replace the file in one step, so an interrupted save leaves the previous draft intact."""
+    validate_draft(data)
+    encoded = json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8')
+    if len(encoded) > MAX_DRAFT_BYTES:
+        raise ShippingError('草稿文件超过 5 MB。')
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False, suffix='.tmp') as stream:
+            temp = Path(stream.name)
+            stream.write(encoded)
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return path
 
 
 def _header_fields(row):

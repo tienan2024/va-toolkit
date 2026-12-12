@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -15,6 +16,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from toolbox import ToolboxWindow
 from engine import load_image, save_recipe
+from vt_xml import ROOT_TYPE
 
 
 class RGBDesktopTests(unittest.TestCase):
@@ -32,7 +34,7 @@ class RGBDesktopTests(unittest.TestCase):
 
     def test_convert_selected_images_and_resume_recipe(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             copies = root / 'copies'
             copies.mkdir()
             ok = root / 'ok.bmp'
@@ -42,6 +44,12 @@ class RGBDesktopTests(unittest.TestCase):
             ImageDraw.Draw(original).rectangle((30, 30, 65, 65), fill=(45, 55, 65))
             original.save(ng)
             untouched = ng.read_bytes()
+            menu = root / 'FlawFileMenu.txt'
+            menu.write_bytes(b'ng.bmp;87\r\n')
+            ng_xml = ng.with_suffix('.xml')
+            xml_bytes = (f'<{ROOT_TYPE}><_ImagePath>{ng}</_ImagePath>'
+                         f'<_ItemsData /><testPoint>12</testPoint></{ROOT_TYPE}>').encode()
+            ng_xml.write_bytes(xml_bytes)
             window = ToolboxWindow()
             window.show()
             window.select_page(1)
@@ -63,6 +71,14 @@ class RGBDesktopTests(unittest.TestCase):
                 self.assertEqual(defect.asset.mask.tobytes(), mask)
                 self.assertEqual(defect.roi_regions(), roi)
                 self.assertEqual(ng.read_bytes(), untouched)
+                converted_ng = Path(defect.ng_path)
+                self.assertEqual((converted_ng.parent / menu.name).read_bytes(),
+                                 f'{converted_ng.name};87\r\n'.encode())
+                xml = ET.parse(converted_ng.with_suffix('.xml'))
+                self.assertEqual(xml.findtext('_ImagePath'), str(converted_ng))
+                self.assertEqual(xml.findtext('testPoint'), '12')
+                self.assertEqual(ng_xml.read_bytes(), xml_bytes)
+                self.assertEqual(menu.read_bytes(), b'ng.bmp;87\r\n')
                 self.assertEqual(defect.asset.provenance['original_source_ng'], str(ng))
                 self.assertEqual(load_image(defect.ng_path).tobytes(), original.convert('L').tobytes())
                 defect.preview()

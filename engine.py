@@ -11,19 +11,21 @@ from pathlib import Path
 import random
 import re
 import shutil
-from tempfile import mkdtemp
+from tempfile import NamedTemporaryFile, mkdtemp
 from typing import Callable
 import uuid
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+from vt_file_menu import update_converted_annotations
 from vt_xml import write_vt_xml
 
-VERSION = "7.19.18"
+VERSION = "7.22.11"
 MAX_ROI_REGIONS = 64
 MAX_TOTAL_SAMPLES = 100_000
 SCHEMA = "vt-defect-lab/1"
 MAX_PIXELS = 60_000_000
+OVERSIZE_IMAGE = "图像超过 6000 万像素，请先裁成实际检测区域。"
 MAX_RECIPE_BYTES = 340_000_000  # RGB PNG + L mask, base64 and JSON overhead.
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
@@ -32,22 +34,34 @@ class SynthesisError(ValueError):
     pass
 
 
+def open_image_header(path):
+    """Open Pillow metadata without decoding pixels, using the same limit everywhere."""
+    try:
+        return Image.open(path)
+    except Image.DecompressionBombError:
+        raise SynthesisError(OVERSIZE_IMAGE) from None
+
+
+def validate_image_header(source):
+    if source.width * source.height > MAX_PIXELS:
+        raise SynthesisError(OVERSIZE_IMAGE)
+    if 'transparency' in source.info:
+        raise SynthesisError("暂不支持透明图像，请先明确合成背景并保存为 L 或 RGB 副本。")
+    if source.mode not in ('L', 'RGB', 'P'):
+        raise SynthesisError(f"需要 8 位灰度 L 或每通道 8 位 RGB 图，当前为 {source.mode}。请先明确转换副本。")
+
+
 def load_image(path: str | Path) -> Image.Image:
     """Preserve L/RGB; expand indexed images without discarding color or alpha."""
-    with Image.open(path) as source:
-        if source.width * source.height > MAX_PIXELS:
-            raise SynthesisError("图像超过 6000 万像素，请先裁成实际检测区域。")
+    with open_image_header(path) as source:
+        validate_image_header(source)
         source.load()
-        if 'transparency' in source.info:
-            raise SynthesisError("暂不支持透明图像，请先明确合成背景并保存为 L 或 RGB 副本。")
         if source.mode == "P":
             rgb = np.asarray(source.convert("RGB"))
             if not (np.array_equal(rgb[..., 0], rgb[..., 1]) and
                     np.array_equal(rgb[..., 1], rgb[..., 2])):
                 return source.convert("RGB")
             return source.convert("L")
-        if source.mode not in ("L", "RGB"):
-            raise SynthesisError(f"需要 8 位灰度 L 或每通道 8 位 RGB 图，当前为 {source.mode}。请先明确转换副本。")
         return source.copy()
 
 
@@ -123,9 +137,10 @@ def convert_color_copies(items, mode, output_folder):
         raise SynthesisError("转换目标须为 8 位灰度或 24 位 RGB。")
     output = None
     converted_items = []
+    annotation_pairs = []
     try:
         for row, path, asset in items:
-            source = Path(path)
+            source = Path(path).resolve()
             try:
                 original = load_image(source)
                 if asset is not None and (list(original.size) != asset.provenance.get("source_size")
@@ -147,9 +162,18 @@ def convert_color_copies(items, mode, output_folder):
                     asset = replace(asset, pixels=patch, reference_gray=reference,
                                     reference_rgb=reference_rgb, provenance=provenance)
                 converted.save(target, format="BMP")
+                xml = source.with_suffix(".xml")
+                if xml.is_file():
+                    shutil.copyfile(xml, target.with_suffix(".xml"))
+                    annotation_pairs.append((source, target))
                 converted_items.append((row, str(target), asset))
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise SynthesisError(f"「{source.name}」转换失败：{exc}") from exc
+        if annotation_pairs:
+            try:
+                update_converted_annotations(annotation_pairs, output)
+            except (OSError, ValueError) as exc:
+                raise SynthesisError(f"无法同步转换后的 VT 标注：{exc}") from exc
     except BaseException:
         if output is not None:
             shutil.rmtree(output, ignore_errors=True)
@@ -253,10 +277,46 @@ def _feather(mask: Image.Image, radius: float) -> np.ndarray:
     return soft * hard
 
 
+def choice_stream(seed: int, purpose: str) -> random.Random:
+    """Generator for one choice in a sample ('donor', 'roi'), independent of the placement draws.
+
+    Placement (scale, angle, strength, position) draws from random.Random(seed). Before 7.21.0 the donor
+    and range shuffles reused that same seed, so the pick fixed the scale range: two donors with two
+    ranges each only ever produced two of the four pairs. Python seeds str values through SHA-512, so
+    these sequences repeat across runs and do not depend on PYTHONHASHSEED.
+    """
+    return random.Random(f'{seed}:{purpose}')
+
+
+SAMPLE_RETRIES = 4
+
+
+def with_retries(make, seed: int):
+    """Run make(seed); if it raises SynthesisError, try up to SAMPLE_RETRIES seeds derived from seed.
+
+    Before 7.21.0 one sample whose 80 draws all missed the range ended the whole batch, and a rerun with the
+    same seed failed at the same sample again. The derived seeds are fixed for a given sample seed, so a
+    batch stays repeatable. record["seed"] is the seed actually used; a retried record also carries
+    sample_seed and seed_retries. When every seed fails, the first error is raised unchanged.
+    """
+    first = None
+    for attempt in range(SAMPLE_RETRIES + 1):
+        candidate = seed if attempt == 0 else choice_stream(seed, f'retry{attempt}').randrange(2_147_483_648)
+        try:
+            output, mask, record = make(candidate)
+        except SynthesisError as exc:
+            first = first or exc
+            continue
+        if attempt:
+            record.update(sample_seed=seed, seed_retries=attempt)
+        return output, mask, record
+    raise first
+
+
 def synthesize(base: Image.Image, asset: Asset, settings: Settings, seed: int):
     settings.validate()
     if settings.rois:
-        order=list(enumerate(settings.rois));random.Random(seed).shuffle(order)
+        order=list(enumerate(settings.rois));choice_stream(seed,'roi').shuffle(order)
         last_error=None
         for index,region in order:
             try:
@@ -280,7 +340,8 @@ def synthesize(base: Image.Image, asset: Asset, settings: Settings, seed: int):
     rng = random.Random(seed)
     roi = pixel_roi(base.size, settings.roi)
     region_w, region_h = roi[2]-roi[0], roi[3]-roi[1]
-    fit_found = False
+    fit_found = mask_survived = feather_survived = donor_signal = False
+    smallest_patch = None
     for _ in range(80):
         scale = rng.uniform(settings.scale_min, settings.scale_max)
         angle = rng.uniform(-settings.rotation, settings.rotation)
@@ -304,15 +365,27 @@ def synthesize(base: Image.Image, asset: Asset, settings: Settings, seed: int):
         if patch.width > region_w or patch.height > region_h:
             continue
         fit_found = True
+        if smallest_patch is None or min(patch.size) < min(smallest_patch):
+            smallest_patch = patch.size
         x = rng.randint(roi[0], roi[2]-patch.width)
         y = rng.randint(roi[1], roi[3]-patch.height)
         rect = (x, y, x+patch.width, y+patch.height)
         original = np.asarray(base.crop(rect), dtype=np.float32)
         donor = np.asarray(patch, dtype=np.float32)
-        alpha = _feather(mask, settings.feather) * strength
+        hard = np.asarray(mask) > 0
+        if not hard.any():
+            continue
+        mask_survived = True
+        opacity = _feather(mask, settings.feather)
+        active = opacity > 0
+        if not active.any():
+            continue
+        feather_survived = True
+        alpha = opacity * strength
         if base.mode == "RGB":
             alpha = alpha[..., None]
         if settings.mode == "darken":
+            donor_signal |= bool(np.any(donor[active] < reference))
             transferred = original * np.clip(donor/reference, 0, 1)
         else:
             transferred = donor
@@ -344,8 +417,20 @@ def synthesize(base: Image.Image, asset: Asset, settings: Settings, seed: int):
             record["reference_rgb"] = list(rgb_ref)
         return output, full_mask, record
     if not fit_found:
-        raise SynthesisError("素材放不进允许区域。请减小缩放上限/下限、缩小旋转范围，或扩大允许区域。")
-    raise SynthesisError("未产生有效像素变化。请检查素材是否有缺陷，增大强度、减小羽化，或改用纹理粘贴。")
+        raise SynthesisError(f"素材放不进 {region_w} × {region_h} px 的允许区域。"
+                             "请扩大生成范围，或减小缩放和旋转范围。")
+    source = f"圈选 {asset.pixels.width} × {asset.pixels.height} px"
+    if not mask_survived:
+        raise SynthesisError(f"{source}，掩膜在缩放或旋转后消失。请提高最小缩放或减小旋转角度。")
+    transformed = f"{source}，尝试尺寸包含 {smallest_patch[0]} × {smallest_patch[1]} px"
+    if not feather_survived:
+        raise SynthesisError(f"{transformed}。缺陷过小或过细，{settings.feather:g} px 羽化抹掉了掩膜。"
+                             "请先将羽化设为 0 再生成。")
+    if settings.mode == "darken" and not donor_signal:
+        raise SynthesisError(f"{source}，羽化后保留的素材像素未低于背景参考值。"
+                             "请检查素材背景参考值，亮色缺陷可用纹理粘贴。")
+    raise SynthesisError(f"{source}，掩膜仍有像素，但混合后未改变任何 8 位像素。"
+                         "请增大强度或减小羽化，并检查所选 OK 区域与素材的实际反差。")
 
 
 def _image_encode(im):
@@ -393,17 +478,33 @@ def write_json(path, data):
     Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def write_recipe_bytes(path, encoded):
+    if len(encoded) > MAX_RECIPE_BYTES:
+        raise SynthesisError("配方超过 340 MB，请分池保存或缩小圈选素材。")
+    path = Path(path)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(encoded)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def save_recipe(path, asset, settings, ok_paths):
     settings.validate()
-    write_json(path, {"schema": SCHEMA, "settings": settings_payload(settings),
-                     "asset": asset_dict(asset), "ok_paths": [str(p) for p in ok_paths]})
+    data = {"schema": SCHEMA, "settings": settings_payload(settings),
+            "asset": asset_dict(asset), "ok_paths": [str(p) for p in ok_paths]}
+    write_recipe_bytes(path, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
 
 
 def load_recipe(path):
     path = Path(path)
     if path.stat().st_size > MAX_RECIPE_BYTES:
         raise SynthesisError("配方文件过大。")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     if data.get("schema") != SCHEMA:
         raise SynthesisError("配方版本不支持。")
     settings = Settings(**data["settings"])
@@ -414,10 +515,18 @@ def load_recipe(path):
     return asset_from_dict(data["asset"]), settings, paths
 
 
+def batch_output_root(output_root):
+    root = Path(output_root).expanduser().resolve()
+    if root.exists() and not root.is_dir():
+        raise SynthesisError("输出位置需要是文件夹。")
+    return root
+
+
 def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
                    output_root: str, progress: Callable | None = None,
                    cancelled: Callable | None = None) -> dict:
     settings.validate()
+    root = batch_output_root(output_root)
     if not ok_paths:
         raise SynthesisError("请先导入至少一张真实 OK 底图。")
     resolved = [Path(p).resolve() for p in ok_paths]
@@ -432,11 +541,8 @@ def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
         if cancelled and cancelled():
             return {"status": "cancelled", "completed": 0, "total": total, "run_dir": None}
         check = load_image(p)
-        synthesize(check, asset, settings, settings.seed)
-    root = Path(output_root).expanduser().resolve()
+        with_retries(lambda seed: synthesize(check, asset, settings, seed), settings.seed)
     root.mkdir(parents=True, exist_ok=True)
-    if root.is_file():
-        raise SynthesisError("输出位置需要是文件夹。")
     run = root / ("run_" + datetime.now().astimezone().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6])
     run.mkdir(exist_ok=False)
     for name in ("images", "masks", "annotations"):
@@ -449,6 +555,7 @@ def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
                "total": total, "run_dir": str(run), "synthetic": True,
                "quantity_mode":"total" if settings.total_samples else "per_ok",
                "planned_ok_counts":[{"source_ok":str(p),"count":n} for p,n in zip(resolved,counts)],
+               "retried_samples": 0,
                "note": "Training supplements. Masks/JSON are generic, not VT proprietary annotations."}
     write_json(run/"summary.json", summary)
     try:
@@ -462,7 +569,8 @@ def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
                         summary["status"] = "cancelled"
                         return summary
                     sample_seed = settings.seed + done
-                    output, mask, record = synthesize(base, asset, settings, sample_seed)
+                    output, mask, record = with_retries(lambda seed: synthesize(base, asset, settings, seed), sample_seed)
+                    summary["retried_samples"] += "seed_retries" in record
                     safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base_path.stem)[:80]
                     name = f"{safe_stem}_syn_{done+1:06d}"
                     record.update({"source_ok": str(base_path), "split_group": str(base_path),

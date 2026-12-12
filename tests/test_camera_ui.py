@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication,QStyle,QStyleOptionSpinBox
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from camera_model import CameraSettings,workflow_settings
-from camera_transaction import compare,apply_comparison
+from camera_transaction import compare,apply_comparison,UserSetBackupError
 from test_camera import FakeCamera
 from toolbox import ToolboxWindow
 
@@ -45,24 +45,35 @@ class CameraDesktopTests(unittest.TestCase):
     def test_fourth_page_offline_calculation_and_area_fields(self):
         w=ToolboxWindow();p=w.camera
         try:
-            w.select_page(3);self.assertTrue(w.camera_nav.isChecked());self.assertEqual(w.pages.count(),6)
-            self.assertEqual(set(p.controls)|{'line_inverters'},{f.name for f in fields(CameraSettings)})
+            w.select_page(3);self.assertTrue(w.camera_nav.isChecked());self.assertEqual(w.pages.count(),7)
+            self.assertEqual(p.controls['measured_product_width_px'].value(),0)
+            self.assertTrue(p.controls['auto_frequency'].isChecked())
             self.assertEqual(p.settings().camera_model_id,'MV-CL024-91GM')
             self.assertEqual(p.settings().line_inverters,{'Line0':True,'Line4':True})
-            self.assertEqual((p.plan['metrics']['width'],p.plan['metrics']['height']),(2048,3300))
+            self.assertEqual((p.plan['metrics']['width'],p.plan['metrics']['height']),(2048,3000))
+            self.assertEqual(p.line_results['product_aspect_ratio'][1].text(),'1.5')
+            self.assertEqual(p.line_results['height'][1].text(),'3000')
+            width=p.controls['measured_product_width_px']
+            self.assertIn('2000',width.cleanText())
+            width.setValue(1800.9)
+            p.recalculate()
+            self.assertEqual(p.line_results['height'][1].text(),'2701')
+            width.setValue(0)
+            p.recalculate()
+            self.assertEqual(p.line_results['height'][1].text(),'3000')
             p.load_settings(workflow_settings())
-            self.assertTrue(p.plan['metrics']['frequency_pending']);self.assertIsNone(p.plan['metrics']['lines_per_product'])
+            self.assertFalse(p.plan['blocking']);self.assertEqual(p.plan['metrics']['lines_per_product'],4000)
             self.assertFalse(p.write_button.isEnabled())
             s=CameraSettings(kind='area',target_length_mm=120,frame_selector='FrameStart');p.load_settings(s)
-            self.assertFalse(p.controls['ppr'].isEnabled());self.assertTrue(p.controls['sensor_height'].isEnabled())
+            self.assertFalse(p.controls['multiplier'].isEnabled());self.assertTrue(p.controls['sensor_height'].isEnabled())
             self.assertIsNone(p.plan['metrics']['lines_per_product']);self.assertFalse(p.plan['blocking'])
         finally:w.close();self.app.processEvents()
 
     def test_simple_default_and_reveal_settings_details_and_camera_actions(self):
         w=ToolboxWindow();w.show();w.select_page(3);p=w.camera;self.app.processEvents()
         try:
-            self.assertEqual(p.metrics.rowCount(),8);self.assertFalse(p.form_tabs.isTabVisible(p.basic_tab_count))
-            self.assertGreaterEqual(p.metrics.viewport().height(),sum(p.metrics.rowHeight(i) for i in range(8)))
+            self.assertEqual(p.metrics.rowCount(),9);self.assertFalse(p.form_tabs.isTabVisible(p.basic_tab_count))
+            self.assertGreaterEqual(p.metrics.viewport().height(),sum(p.metrics.rowHeight(i) for i in range(p.metrics.rowCount())))
             # Qt frame borders may share up to two logical pixels at fractional DPI.
             self.assertLessEqual(p.metrics.geometry().bottom(),p.optics_summary.geometry().top()+2)
             self.assertFalse(p.devices_bar.isHidden());self.assertFalse(p.device_actions.isHidden());self.assertTrue(p.tabs.isHidden())
@@ -74,8 +85,8 @@ class CameraDesktopTests(unittest.TestCase):
             p.connection_button.click();self.assertTrue(p.devices_bar.isHidden());self.assertFalse(p.device_actions.isHidden())
             self.assertNotIn('product_pitch_mm',p.controls);self.assertNotIn('allow_overheight',p.controls)
             s=CameraSettings(target_length_mm=280,image_vertical_margin_mm=10)
-            p.load_settings(s);self.assertEqual(p.plan['metrics']['height'],2900)
-            self.assertEqual(p.metrics.item(2,1).text(),'100')
+            p.load_settings(s);self.assertEqual(p.plan['metrics']['height'],2867)
+            self.assertEqual(p.metrics.item(2,1).text(),'0.875')
             p.controls['precision_source'].setCurrentIndex(p.controls['precision_source'].findData('optics'));p.recalculate()
             self.assertIsNone(p.plan);self.assertEqual(p.metrics.rowCount(),0)
             self.assertFalse(p.controls['focal_length_mm'].isHidden());self.assertTrue(p.controls['fov_width_mm'].isHidden())
@@ -90,8 +101,9 @@ class CameraDesktopTests(unittest.TestCase):
             self.assertTrue(combo.view().isVisible());self.assertGreaterEqual(combo.view().sizeHintForRow(0),32)
             QTest.keyClick(combo,Qt.Key.Key_Down);QTest.keyClick(combo,Qt.Key.Key_Return);self.app.processEvents()
             self.assertEqual(combo.currentData(),'thin_lens');p.recalculate()
-            p.form_tabs.setCurrentIndex(1);self.app.processEvents()
-            spin=p.controls['ppr'];option=QStyleOptionSpinBox();spin.initStyleOption(option)
+            p.form_tabs.setCurrentIndex(1)
+            p.controls['auto_frequency'].setChecked(False);p.recalculate();self.app.processEvents()
+            spin=p.controls['multiplier'];option=QStyleOptionSpinBox();spin.initStyleOption(option)
             up=spin.style().subControlRect(QStyle.ComplexControl.CC_SpinBox,option,QStyle.SubControl.SC_SpinBoxUp,spin)
             down=spin.style().subControlRect(QStyle.ComplexControl.CC_SpinBox,option,QStyle.SubControl.SC_SpinBoxDown,spin)
             self.assertFalse(up.intersects(down));self.assertTrue(spin.rect().contains(up));self.assertTrue(spin.rect().contains(down))
@@ -101,30 +113,22 @@ class CameraDesktopTests(unittest.TestCase):
             self.assertGreaterEqual(spin.height(),28);self.assertEqual(p.camera_type.height(),36)
         finally:w.close();self.app.processEvents()
 
-    def test_product_calibration_height_and_old_config_confirmation(self):
+    def test_legacy_height_and_pitch_are_replaced_by_current_product_ratio(self):
         from camera_model import settings_from_dict
         w=ToolboxWindow();w.show();w.select_page(3);p=w.camera
         try:
-            s=CameraSettings(line_y_source='calibration',calibration_length_mm=280,calibration_rows=2800,
-                target_length_mm=280,image_vertical_margin_mm=10,ppr=2000,products_per_minute=400)
-            p.load_settings(s);m=p.plan['metrics']
-            self.assertAlmostEqual(m['y_mm_per_px'],.1);self.assertEqual(m['product_height_lines'],2800)
-            self.assertEqual(m['height'],2900);self.assertEqual(m['line_triggers_per_cycle'],6000)
+            old = settings_from_dict({'schema':'vt-camera-config/1','product_pitch_mm':300,'height_override':2200})
+            p.load_settings(old)
+            self.assertEqual(p.plan['metrics']['height'], 3072)
+            self.assertTrue(p.controls['height_override'].isHidden())
+            self.assertNotIn('line_y_source', p.controls)
             self.assertFalse(p.plan['blocking'])
-            p.controls['height_override'].setValue(3200);p.recalculate()
-            self.assertEqual(p.plan['metrics']['product_height_lines'],2800)
-            self.assertEqual(p.metrics.item(2,1).text(),'400')
-            old=settings_from_dict({'schema':'vt-camera-config/1','product_pitch_mm':300,'image_top_margin_mm':5,'image_bottom_margin_mm':7})
-            p.load_settings(old);self.assertEqual(p.settings().line_y_source,'legacy');self.assertTrue(p.plan['blocking'])
-            p.controls['line_y_source'].setCurrentIndex(p.controls['line_y_source'].findData('precision'));p.recalculate()
-            self.assertEqual(p.settings().line_y_source,'precision')
-            self.assertFalse(any('旧配置' in b for b in p.plan['blocking']))
         finally:w.close();self.app.processEvents()
 
     def test_mvs_tabs_presets_inverse_optics_and_bilingual_device_options(self):
         w=ToolboxWindow();w.select_page(3);p=w.camera
         try:
-            self.assertEqual([p.form_tabs.tabText(i) for i in range(3)],['材料与视野','编码器与图高','采集触发'])
+            self.assertEqual([p.form_tabs.tabText(i) for i in range(3)],['材料与视野','倍分频','采集触发'])
             self.assertIn('horizontal_margin_percent',p.controls)
             p.camera_type.setCurrentIndex(p.camera_type.findData('line2k'));p.recalculate()
             self.assertEqual(p.settings().sensor_width,2048);self.assertEqual(p.settings().pixel_pitch_um,7)
@@ -165,13 +169,43 @@ class CameraDesktopTests(unittest.TestCase):
             p.controls['gain'].setValue(1.2);self.assertFalse(p.write_button.isEnabled());p.recalculate()
             with patch('camera_ui.preview_camera',side_effect=lambda uid,s,sdk:compare(camera,s)):
                 p.start_job('compare');self.wait(p)
-            with patch('camera_ui.write_camera',side_effect=lambda report,sdk,progress:apply_comparison(camera,report,progress)):
+            with patch.object(p,'confirm_write',return_value=False) as confirm,patch.object(p,'launch') as launch:
+                p.start_write();launch.assert_not_called();self.assertTrue(p.write_button.isEnabled())
+            self.assertEqual(confirm.call_args.args[0]['device']['serial'],camera.device['serial'])
+            with (patch.object(p,'confirm_write',return_value=True),
+                  patch('camera_ui.write_camera',side_effect=lambda report,sdk,progress:apply_comparison(camera,report,progress))):
                 p.start_write();self.assertTrue(p.is_busy());self.assertFalse(p.files_button.isEnabled());self.assertFalse(p.connection_button.isEnabled())
                 w.close();self.assertTrue(w.isVisible());self.wait(p)
             self.assertEqual(p.last_report['status'],'passed');self.assertFalse(p.write_button.isEnabled())
             self.assertFalse(p.output_caps);self.assertEqual(p.compare_table.rowCount(),0)
             self.assertIn('UserSet1',p.message.text());self.assertTrue(p.form_panel.isEnabled())
             self.assertTrue(p.files_button.isEnabled());self.assertTrue(p.connection_button.isEnabled())
+        finally:w.close();self.app.processEvents()
+
+    def test_confirmation_names_the_user_set_change_and_a_failed_backup_offers_an_unbacked_write(self):
+        w=ToolboxWindow();w.show();w.select_page(3);p=w.camera;camera=FakeCamera()
+        p.load_settings(CameraSettings())
+        try:
+            p.device.addItem('SIMULATED CAMERA',camera.device['uid']);p.device.setCurrentIndex(1)
+            with patch('camera_ui.preview_camera',side_effect=lambda uid,s,sdk:compare(camera,s)):
+                p.start_job('compare');self.wait(p)
+            asked=[]
+            with patch.object(p,'ask',side_effect=lambda title,text,accept:asked.append(text) or False):
+                p.start_write()
+            self.assertIn('由 Default 改为 UserSet1',asked[0]);self.assertIn(camera.device['serial'],asked[0])
+            self.assertIn('备份',asked[0]);self.assertFalse(p.is_busy());self.assertIn('已取消写入',p.message.text())
+            def write(report,sdk,progress,backup=True):
+                if backup:raise UserSetBackupError('写入前未能备份 UserSet1，相机未做任何修改。原因：TEST_ONLY',{'status':'backup_failed'})
+                return apply_comparison(camera,report,progress)
+            offered=[]
+            with (patch.object(p,'confirm_write',return_value=True),patch('camera_ui.write_camera',side_effect=write),
+                  patch.object(p,'ask',side_effect=lambda title,text,accept:offered.append(text) or True)):
+                p.start_write()
+                end=time.monotonic()+20
+                while (not offered or p.is_busy()) and time.monotonic()<end:self.app.processEvents();time.sleep(.01)
+                self.wait(p)
+            self.assertEqual(len(offered),1);self.assertIn('TEST_ONLY',offered[0])
+            self.assertEqual(p.last_report['status'],'passed');self.assertIn('未备份',p.message.text())
         finally:w.close();self.app.processEvents()
 
 

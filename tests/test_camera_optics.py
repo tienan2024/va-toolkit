@@ -31,18 +31,6 @@ class OpticalModelsTests(unittest.TestCase):
         self.assertEqual(PRESETS['area5mp_color']['pixel_pitch_um'],3.45)
         self.assertEqual([p['focal_length_mm'] for p in PRESETS.values()],[12,12,25,25,6,6,6,6])
 
-    def test_auto_frequency_exact_solution_and_actual_sampling_error(self):
-        caps={key:{'min':1,'max':8,'inc':1} for key in ('PreDivider','Multiplier','PostDivider')}
-        s=CameraSettings(auto_frequency=True,encoder_travel_mm_per_rev=300)
-        plan=calculate(s,caps);solution=plan['metrics']['frequency_solution']
-        self.assertEqual([solution[k] for k in ('pre_divider','multiplier','post_divider')],[1,3,1])
-        self.assertTrue(solution['limits_verified']);self.assertAlmostEqual(plan['metrics']['y_mm_per_px'],.1)
-        limited={k:{'min':1,'max':1,'inc':1} for k in caps}
-        plan=calculate(s,limited)
-        self.assertAlmostEqual(plan['metrics']['y_mm_per_px'],.3)
-        self.assertTrue(any('容差' in reason for reason in plan['blocking']))
-        with self.assertRaises(CameraError):calculate(replace(s,encoder_travel_mm_per_rev=0))
-
     def test_solver_obeys_steps_and_minimizes_pitch_error(self):
         from camera_frequency import solve_frequency
         import itertools
@@ -51,11 +39,11 @@ class OpticalModelsTests(unittest.TestCase):
         possible=[abs(1.23/(m/(p*q))-1) for p,m,q in itertools.product(range(1,6,2),range(2,6,2),range(1,5))]
         self.assertAlmostEqual(abs(1.23/result['ratio']-1),min(possible))
 
-    def test_auto_comparison_needs_device_ranges_and_round_trips_selected_factors(self):
+    def test_manual_comparison_round_trips_selected_factors(self):
         from test_camera import FakeCamera
         from camera_transaction import compare,apply_comparison
-        s=CameraSettings(auto_frequency=True,encoder_travel_mm_per_rev=300)
-        camera=FakeCamera(s);self.assertFalse(compare(camera,s)['ready'])
+        s=CameraSettings(pre_divider=2,multiplier=3,post_divider=1,encoder_counts_per_cycle=2200)
+        camera=FakeCamera(s);self.assertTrue(compare(camera,s)['ready'])
         original=camera.geometry
         def geometry():
             result=original()

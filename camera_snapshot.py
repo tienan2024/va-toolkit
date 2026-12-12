@@ -7,7 +7,7 @@ from camera_presets import PAGE_KEYS
 from camera_options import model_identity,model_preset
 from camera_transaction import selectors, same, validate_value
 
-PAGE_NAMES=dict(zip(PAGE_KEYS,('材料与视野','编码器与图高','采集触发','数字 IO','专业标定','成像')))
+PAGE_NAMES=dict(zip(PAGE_KEYS,('材料与视野','倍分频','采集触发','数字 IO','专业标定','成像')))
 PLAIN={'Width':'int','Height':'int','OffsetX':'int','OffsetY':'int','PixelFormat':'enum',
     'AcquisitionMode':'enum','ExposureMode':'enum','ExposureAuto':'enum','ExposureTime':'float',
     'GainAuto':'enum','Gain':'float','ReverseX':'bool','DigitalShiftEnable':'bool','DigitalShift':'int',
@@ -109,6 +109,8 @@ def preset_entries(field,value,data,model=None):
         key,kind,prefixes=outputs[field]
         area_strobe=(model_preset(model) or {}).get('strobe_outputs')
         if area_strobe and field=='strobe_enable' and data.get('output_mode')!='Strobe':return []
+        # Same rule as the line-scan write plan: Output mode only writes a checked strobe switch.
+        if not area_strobe and field=='strobe_enable' and data.get('output_mode')=='Output' and value is not True:return []
         if field in ('strobe_duration_us','strobe_delay_us','strobe_pre_delay_us'):
             if value<0:return []
             if area_strobe:
@@ -131,6 +133,12 @@ def compare_presets(snapshot,pages):
     """Compare only device-backed fields from the stored preset, never site inputs or draft values."""
     stored={k:v for spec in pages.values() for k,v in spec['values'].items()}
     actual={node_id(r['entry']):r for r in snapshot.get('rows',[])} if snapshot else {}
+    # Offsets are checked against the preset's own ROI size, as in the write plan (see validate_value).
+    planned={'Width':stored.get('width_override') or 0,'Height':stored.get('height_override') or 0}
+    geometry=None
+    if snapshot:
+        scan=snapshot['geometry'].get('scan_type','').lower()
+        geometry=dict(snapshot['geometry'],area='area' in scan if scan else stored.get('kind')=='area')
     rows=[]
     for page,spec in pages.items():
         for field in PAGE_KEYS[page]:
@@ -170,7 +178,7 @@ def compare_presets(snapshot,pages):
                     else:
                         r['before']=read['value'];cap=dict(read['capability'],writable=True)
                         try:
-                            validate_value(entry,cap,snapshot['geometry'])
+                            validate_value(entry,cap,geometry,planned)
                             r['status']='一致' if same(r['before'],entry['value']) else '不同'
                         except Exception as exc:r.update(status='预设超范围',detail=str(exc))
                 rows.append(r)

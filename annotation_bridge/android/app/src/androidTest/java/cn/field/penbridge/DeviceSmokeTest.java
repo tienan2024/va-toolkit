@@ -89,13 +89,13 @@ public class DeviceSmokeTest extends InstrumentationTestCase {
             getInstrumentation().waitForIdleSync();
             waitCanvasReady(overlayView[0]);
             runTestOnUiThread(()->{
-                CaptureOverlay view=overlayView[0];View surface=find(view,"透明触摸输入画布");assertNotNull(find(view,"输入：手指与笔"));
+                CaptureOverlay view=overlayView[0];View surface=find(view,"透明触摸输入画布");assertNotNull(find(view,"手指"));
                 touch(surface,android.view.MotionEvent.ACTION_DOWN,50,70);touch(surface,android.view.MotionEvent.ACTION_UP,50,70);
                 touch(surface,android.view.MotionEvent.ACTION_DOWN,500,700);touch(surface,android.view.MotionEvent.ACTION_UP,500,700);
                 touch(surface,android.view.MotionEvent.ACTION_DOWN,100,120);touch(surface,android.view.MotionEvent.ACTION_MOVE,150,170);touch(surface,android.view.MotionEvent.ACTION_UP,150,170);
-                find(view,"输入：手指与笔").performClick();assertFalse(prefs.getBoolean("canvas_finger",true));
+                find(view,"手指").performClick();assertFalse(prefs.getBoolean("canvas_finger",true));
                 touch(surface,android.view.MotionEvent.ACTION_DOWN,100,120);touch(surface,android.view.MotionEvent.ACTION_UP,100,120);
-                find(view,"映射按钮1，长按修改").performClick();
+                find(view,"右键").performClick();
             });
             reader.join(7000);assertFalse(reader.isAlive());if(failure.get()!=null)throw new AssertionError(failure.get());
             assertEquals(1,java.util.Collections.frequency(phases,"down"));assertEquals(1,java.util.Collections.frequency(phases,"up"));assertTrue(phases.contains("move"));assertEquals("action",phases.get(phases.size()-1));
@@ -113,7 +113,7 @@ public class DeviceSmokeTest extends InstrumentationTestCase {
                 for(String line;(line=input.readLine())!=null;){org.json.JSONObject msg=new org.json.JSONObject(line);String phase=msg.getString("phase");if(phase.equals("down")){clicked[0]=true;assertEquals(.5,msg.getDouble("x"),.01);assertEquals(.5,msg.getDouble("y"),.01);}client.getOutputStream().write("{\"status\":\"ack\"}\n".getBytes(StandardCharsets.UTF_8));client.getOutputStream().flush();if(phase.equals("action"))break;}
             }catch(Throwable ex){failure.set(ex);}});reader.start();
             runTestOnUiThread(()->{overlayView[0]=new CaptureOverlay(activity,()->{});((ViewGroup)activity.findViewById(android.R.id.content)).addView(overlayView[0],new android.widget.FrameLayout.LayoutParams(-1,-1));});getInstrumentation().waitForIdleSync();
-            waitCanvasReady(overlayView[0]);runTestOnUiThread(()->{View surface=find(overlayView[0],"透明触摸输入画布");touch(surface,0,surface.getWidth()/2f,surface.getHeight()/2f);touch(surface,1,surface.getWidth()/2f,surface.getHeight()/2f);find(overlayView[0],"映射按钮1，长按修改").performClick();});reader.join(7000);assertFalse(reader.isAlive());if(failure.get()!=null)throw new AssertionError(failure.get());assertTrue("First tap must work without two-point calibration",clicked[0]);
+            waitCanvasReady(overlayView[0]);runTestOnUiThread(()->{View surface=find(overlayView[0],"透明触摸输入画布");touch(surface,0,surface.getWidth()/2f,surface.getHeight()/2f);touch(surface,1,surface.getWidth()/2f,surface.getHeight()/2f);find(overlayView[0],"右键").performClick();});reader.join(7000);assertFalse(reader.isAlive());if(failure.get()!=null)throw new AssertionError(failure.get());assertTrue("First tap must work without two-point calibration",clicked[0]);
         }finally{runTestOnUiThread(()->{if(overlayView[0]!=null){overlayView[0].shutdown();((ViewGroup)overlayView[0].getParent()).removeView(overlayView[0]);}});prefs.edit().remove("token").putInt("projection_width",ow).putInt("projection_height",oh).putBoolean("projection_stretch",os).putInt("canvas_button_0",om).putBoolean("canvas_finger",of).commit();}
     }
     public void testPauseClosesStrokeAllowsUnderlyingTouchAndResumesCalibration() throws Throwable {
@@ -158,7 +158,7 @@ public class DeviceSmokeTest extends InstrumentationTestCase {
             }
             runTestOnUiThread(()->{touch(host[0],0,100,40);touch(host[0],1,100,40);});getInstrumentation().waitForIdleSync();
             runTestOnUiThread(()->{assertEquals(1,clicks[0]);find(bubble[0],"开始 / 恢复接管").performClick();});getInstrumentation().waitForIdleSync();
-            waitCanvasReady(view[0]);runTestOnUiThread(()->{View surface=find(view[0],"透明触摸输入画布");touch(surface,0,200,220);touch(surface,1,200,220);find(view[0],"映射按钮1，长按修改").performClick();});
+            waitCanvasReady(view[0]);runTestOnUiThread(()->{View surface=find(view[0],"透明触摸输入画布");touch(surface,0,200,220);touch(surface,1,200,220);find(view[0],"右键").performClick();});
             reader.join(7000);assertFalse(reader.isAlive());if(failure.get()!=null)throw new AssertionError(failure.get());
         }finally{runTestOnUiThread(()->{if(view[0]!=null)view[0].shutdown();if(host[0]!=null)((ViewGroup)host[0].getParent()).removeView(host[0]);});android.content.SharedPreferences.Editor e=prefs.edit().remove("token").putInt("canvas_button_0",oldMap);if(had)e.putBoolean("canvas_finger",old);else e.remove("canvas_finger");e.commit();}
     }
@@ -259,7 +259,7 @@ public class DeviceSmokeTest extends InstrumentationTestCase {
                 touch(canvas,0,x,y);
                 for(int shift=10;shift<=100;shift+=10)touch(canvas,android.view.MotionEvent.ACTION_MOVE,x+shift,y);
                 touch(canvas,1,x+100,y);
-                find(board[0],"映射按钮1，长按修改").performClick();
+                find(board[0],"右键").performClick();
             });
             peer.join(5500);assertFalse(peer.isAlive());if(failure.get()!=null)throw new AssertionError(failure.get());
         }finally{

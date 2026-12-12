@@ -21,27 +21,30 @@ class CameraConditionTests(unittest.TestCase):
 
     def tearDown(self):self.w.close();self.app.processEvents()
 
-    def test_cycle_measurement_is_common_input_and_computes_factors(self):
-        p=self.p;p.form_tabs.setCurrentIndex(1)
-        for _ in range(6):self.app.processEvents()
-        self.assertTrue(p.controls['cycle_travel_mm'].isVisible())
-        self.assertEqual(p.metrics.item(5,1).text(),'待测量')
-        self.assertTrue(p.controls['multiplier'].isHidden())
-        p.controls['cycle_travel_mm'].setValue(429.6875);p.recalculate()
-        self.assertFalse(p.plan['blocking']);self.assertFalse(p.plan['metrics']['frequency_pending'])
-        self.assertEqual(p.metrics.item(5,1).text(),'1 / 4 / 1')
-        self.assertIn('脉冲/mm',p.optics_summary.text())
-        p.controls['auto_frequency'].setChecked(False);p.recalculate()
+    def test_divider_edit_does_not_move_the_automatic_height(self):
+        p = self.p
+        p.form_tabs.setCurrentIndex(1)
+        self.app.processEvents()
         self.assertTrue(p.controls['multiplier'].isVisible())
-        p.controls['multiplier'].setValue(3);p.recalculate()
-        self.assertTrue(p.plan['blocking']);self.assertFalse(p.write_button.isEnabled())
+        self.assertNotIn('cycle_travel_mm', p.controls)
+        self.assertTrue(p.controls['height_override'].isHidden())
+        before = p.plan['metrics']['height']
+        self.assertTrue(p.controls['multiplier'].isReadOnly())
+        p.controls['auto_frequency'].setChecked(False)
+        p.controls['multiplier'].setValue(5)
+        p.recalculate()
+        self.assertFalse(p.controls['multiplier'].isReadOnly())
+        self.assertEqual(p.plan['metrics']['line_triggers_per_cycle'],10000)
+        self.assertEqual(p.plan['metrics']['height'], before)
+        self.assertFalse(p.write_button.isEnabled())
 
     def test_typed_inputs_recalculate_and_reverse_known_conditions(self):
         p=self.p;controls=p.controls
         self.assertIsInstance(p.field_forms['target_width_mm'],ConditionForm)
-        self.assertEqual(p.plan['metrics']['height'],3800)
+        self.assertEqual(p.plan['metrics']['height'],3723)
         self.assertEqual(p.target_fov_fields['target_fov_width_mm'].text(),'220.000')
-        self.assertEqual(p.target_fov_fields['target_fov_height_mm'].text(),'408.000')
+        self.assertTrue(p.target_fov_fields['target_fov_height_mm'].isHidden())
+        self.assertTrue(p.target_fov_fields['target_fov_width_mm'].isHidden())
         self.assertTrue(p.target_fov_fields['target_fov_height_mm'].isReadOnly())
         self.assertTrue(controls['working_distance_mm'].isEnabled())
         self.assertTrue(controls['working_distance_mm'].isVisible())
@@ -65,9 +68,8 @@ class CameraConditionTests(unittest.TestCase):
         self.assertAlmostEqual(controls['working_distance_mm'].value(),210*1.1947*12/14.336,places=3)
         controls['horizontal_margin_percent'].setValue(10);QTest.qWait(220)
         self.assertAlmostEqual(p.plan['metrics']['fov_width_mm'],231,places=3)
-        controls['vertical_margin_percent'].setValue(10);QTest.qWait(220)
-        self.assertEqual(p.target_fov_fields['target_fov_height_mm'].text(),'440.000')
-        self.assertGreaterEqual(p.plan['metrics']['coverage_height_mm'],440)
+        self.assertTrue(controls['vertical_margin_percent'].isHidden())
+        self.assertEqual(p.plan['metrics']['height'], 3546)
         self.assertFalse(p.timer.isActive())
 
     def test_distance_shortfall_is_negative_and_result_fill_does_not_reverse_it(self):

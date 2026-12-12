@@ -45,6 +45,18 @@ class PoolTests(unittest.TestCase):
             seen.add(one[2]['pool_entry_id'])
         self.assertEqual(seen,{'a','b'})
 
+    def test_pool_batch_retries_an_unlucky_sample(self):
+        base=Image.new('L',(100,100),180)
+        asset=Asset(Image.new('L',(12,12),40),Image.new('L',(12,12),255),190,{})
+        settings=Settings(scale_min=1,scale_max=5,rotation=0,feather=0,seed=1,total_samples=60,export_vt_xml=False)
+        with tempfile.TemporaryDirectory() as folder:
+            ok=Path(folder)/'ok.bmp';base.save(ok)
+            result=generate_pool_batch([str(ok)],[PoolEntry('tight','tight',asset,(0,0,.13,.13))],settings,str(Path(folder)/'out'))
+            self.assertEqual((result['status'],result['completed']),('complete',60))
+            self.assertGreater(result['retried_samples'],0)
+            summary=json.loads((Path(result['run_dir'])/'summary.json').read_text(encoding='utf-8'))
+            self.assertEqual(summary['retried_samples'],result['retried_samples'])
+
     def test_unmatched_ok_refuses_before_creating_output(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);p=root/'rgb.bmp'

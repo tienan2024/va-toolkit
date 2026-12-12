@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PySide6.QtWidgets import (QApplication,QComboBox,QStyledItemDelegate,QListView,QLineEdit,QTableWidget,
-    QScrollArea,QWidget,QVBoxLayout)
+    QScrollArea,QWidget,QVBoxLayout,QAbstractSpinBox)
 from PySide6.QtCore import QPoint,Qt
 from PySide6.QtTest import QTest
 from toolbox import ToolboxWindow
@@ -77,6 +77,19 @@ class SharedControlTests(unittest.TestCase):
                 self.assertTrue(combo.property('vtSharedReady'))
             ref=window.defect.reference;auto=window.defect.auto_reference
             auto.setChecked(True);self.assertFalse(ref.isEnabled());auto.setChecked(False);self.assertTrue(ref.isEnabled())
+        finally:window.close();self.app.processEvents()
+
+    def test_number_boxes_without_arrows_keep_room_for_their_value_on_all_pages(self):
+        # Qt 6.11.3 and 6.12.0 shrink this text area to 1 px under the toolbox style sheet, so the values look blank.
+        window=ToolboxWindow();window.show();checked=0
+        try:
+            for page in range(4):
+                window.select_page(page);self.app.processEvents()
+                for spin in window.pages.widget(page).findChildren(QAbstractSpinBox):
+                    if not spin.isVisible() or spin.buttonSymbols()!=QAbstractSpinBox.ButtonSymbols.NoButtons:continue
+                    checked+=1;edit=spin.lineEdit().geometry()
+                    self.assertGreater(edit.width()*2,spin.width(),f'page {page} {spin.text()!r}: text area {edit.getRect()}')
+            self.assertGreaterEqual(checked,10)
         finally:window.close();self.app.processEvents()
 
     def test_dynamic_editable_combo_keeps_custom_view_and_delegate(self):

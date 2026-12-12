@@ -25,6 +25,11 @@ public final class OverlayService extends Service {
     };
     static boolean running(){return instance.get()!=null;}
     static void stop(Context c){c.stopService(new Intent(c,OverlayService.class));}
+    /** Called by PairReceiver: an active canvas reconnects with the new code right away. */
+    static void tokenChanged(){
+        OverlayService service=instance.get();
+        if(service!=null)service.handler.post(()->{if(service.capture!=null&&service.captureAdded)service.capture.reconnectSoon();});
+    }
     static void begin(Activity activity){
         if(!Settings.canDrawOverlays(activity)){PermissionGuide.showCanvas(activity);return;}
         Intent viewer=activity.getPackageManager().getLaunchIntentForPackage("ph.spacedesk.beta");
@@ -85,8 +90,16 @@ public final class OverlayService extends Service {
     private void resumeCapture(){
         if(capture==null||captureAdded)return;
         if(!Settings.canDrawOverlays(this)){finishCapture();return;}
-        removeBubble();WindowManager.LayoutParams params=new WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT);params.gravity=Gravity.TOP|Gravity.START;
+        removeBubble();
+        // Cover the whole physical screen like spacedesk does, so raw touch positions match its picture.
+        WindowManager.LayoutParams params=new WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                |WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN|WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,PixelFormat.TRANSLUCENT);
+        params.gravity=Gravity.TOP|Gravity.START;
+        if(Build.VERSION.SDK_INT>=30){
+            params.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            params.setFitInsetsTypes(0);
+        }else if(Build.VERSION.SDK_INT>=28)params.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         try{wm.addView(capture,params);captureAdded=true;Store.log("画布接管已恢复；暂停时的校准与映射保留");}
         catch(RuntimeException ex){Store.log("恢复接管失败："+ex.getClass().getSimpleName());finishCapture();}
     }

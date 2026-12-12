@@ -34,21 +34,30 @@ class RedactingFormatter(logging.Formatter):
 
 
 class DiagnosticStore:
-    def __init__(self,directory=None):
+    def __init__(self,directory=None,*,source='gui'):
         from engine import VERSION
         self.version=VERSION
         self.directory=Path(directory) if directory else Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'VTStudioToolbox'/'diagnostics'
         self.directory.mkdir(parents=True,exist_ok=True)
         self.session=datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+str(os.getpid())+'-'+uuid.uuid4().hex[:6]
-        self.log_path=self.directory/('session-'+self.session+'.log')
+        prefix = 'session-cli-' if source == 'cli' else 'session-gui-'
+        self.log_path=self.directory/(prefix+self.session+'.log')
         self.handler=RotatingFileHandler(self.log_path,maxBytes=2_000_000,backupCount=2,encoding='utf-8')
         self.handler.setFormatter(RedactingFormatter('%(asctime)s %(levelname)s %(message)s'))
         self.logger=logging.getLogger('vt.'+self.session);self.logger.setLevel(logging.DEBUG)
         self.logger.addHandler(self.handler);self.logger.propagate=False
-        self._prune('session-*.log*',20)
+        self._prune(prefix+'*.log*',20)
+        if source != 'cli':
+            self._prune('session-[0-9]*.log*',20)  # Files written before the split.
 
     def _prune(self,pattern,keep):
-        files=sorted(self.directory.glob(pattern),key=lambda p:p.stat().st_mtime,reverse=True)
+        dated = []
+        for path in self.directory.glob(pattern):
+            try:
+                dated.append((path.stat().st_mtime_ns, path))
+            except OSError:
+                continue
+        files = [path for _, path in sorted(dated, reverse=True)]
         for path in files[keep:]:
             try:path.unlink()
             except OSError:pass
@@ -107,11 +116,11 @@ class DiagnosticStore:
         return Path(path)
 
 
-def setup_logging(directory=None):
+def setup_logging(directory=None,*,source='gui'):
     global _store
     if _store is not None:return _store
     try:
-        _store=DiagnosticStore(directory)
+        _store=DiagnosticStore(directory,source=source)
         logging.getLogger().addHandler(_store.handler);logging.getLogger().setLevel(logging.INFO)
         logging.captureWarnings(True)
         old_hook=sys.excepthook
@@ -145,12 +154,13 @@ def current_state():
     return {}
 
 
-def event(component,name,error_event=False,**data):
+def event(component,name,error_event=False,*,capture=None,**data):
     store=setup_logging()
     if not store:return
     try:
         store.event(component,name,log_level=logging.ERROR if error_event else logging.INFO,**data)
-        if error_event:store.snapshot(component+'.'+name,{'event':data,'state':current_state()})
+        if error_event and (capture if capture is not None else name not in ('notice', 'message', 'ui_message')):
+            store.snapshot(component+'.'+name,{'event':data,'state':current_state()})
     except (OSError,ValueError):pass
 
 

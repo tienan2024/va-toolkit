@@ -37,7 +37,7 @@ class PresetAndSourceTests(unittest.TestCase):
                 if preset['model']!='MV-CL042-91GM' and not preset.get('field_reference'):
                     image=pages['imaging'][0]['values']
                     self.assertEqual((image['width_override'],image['offset_x'],image['gain'],image['preamp_gain']),(0,0,0,''))
-                    self.assertEqual(image['pixel_format'],'' if preset['color'] or preset['model']=='MV-CL024-91GM' else 'Mono8')
+                    self.assertEqual(image['pixel_format'],'' if preset['color'] else 'Mono8')
                     if preset['model']=='MV-CL024-91GM':
                         self.assertEqual(pages['io'][0]['values']['line_inverters'],{'Line0':True,'Line4':True})
             s=replace(workflow_settings(),frame_line='Line2',line_source='Software',gain=7)
@@ -105,22 +105,23 @@ class PresetDesktopTests(unittest.TestCase):
             try:
                 p.load_settings(workflow_settings())
                 self.assertEqual(len(p.page_preset_controls),6)
-                p.controls['gain'].setValue(6);p.controls['cycle_travel_mm'].setValue(450)
+                p.controls['gain'].setValue(6);p.controls['target_length_mm'].setValue(450)
                 p.controls['frame_line'].setCurrentIndex(p.controls['frame_line'].findData('Line2'));p.recalculate()
                 choice,apply,save=p.page_preset_controls['trigger'];choice.setCurrentIndex(1)
                 self.assertEqual(p.settings().frame_line,'Line2')
                 save.click();p.controls['frame_line'].setCurrentIndex(p.controls['frame_line'].findData('Line4'));p.recalculate();apply.click()
                 self.assertEqual(p.settings().frame_line,'Line2');self.assertEqual(p.settings().gain,6)
                 p.line_trigger_source.setCurrentIndex(p.line_trigger_source.findData('Software'));p.recalculate()
-                self.assertIsNotNone(p.plan,p.message.text());self.assertEqual(p.metrics.item(5,1).text(),'不使用')
+                self.assertIsNotNone(p.plan,p.message.text());self.assertFalse(p.form_tabs.isTabVisible(1))
                 apply.click();self.assertEqual(p.settings().line_source,'FrequencyConverter')
                 p.apply_page_preset('encoder')
-                self.assertEqual((p.settings().auto_frequency,p.settings().multiplier,p.settings().height_override),(True,4,0))
-                self.assertEqual(p.settings().cycle_travel_mm,450)
+                self.assertTrue(p.settings().auto_frequency)
+                self.assertEqual((p.settings().pre_divider,p.settings().multiplier,p.settings().post_divider),(2,5,1))
+                self.assertEqual(p.settings().target_length_mm,450)
                 p.apply_page_preset('material');p.apply_page_preset('imaging')
                 self.assertEqual(p.settings().camera_model_id,'MV-CL024-91GC')
                 self.assertEqual((p.settings().width_override,p.settings().offset_x,p.settings().gain),(0,0,0))
-                self.assertEqual(p.settings().cycle_travel_mm,450)
+                self.assertEqual(p.settings().target_length_mm,450)
             finally:w.close();self.app.processEvents()
 
     def test_connected_models_switch_names_saved_values_and_comparison_together(self):

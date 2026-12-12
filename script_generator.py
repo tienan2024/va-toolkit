@@ -271,6 +271,7 @@ def regression_cases(config):
 
 
 def run_regression(config,previous_script=None):
+    config = validate_config(config)
     cases=regression_cases(config);result=run_cases(config,[r['input'] for r in cases],previous_script)
     for case,actual in zip(cases,result['results']):
         case['actual']=actual;case['passed']=(actual['process_return']==case['expected_return'] and actual['outputs'][port_name(config,'outResult_index')]==case['expected_bits'] and actual['outputs'][port_name(config,'NG_saveImg')]==case['expected_save'])

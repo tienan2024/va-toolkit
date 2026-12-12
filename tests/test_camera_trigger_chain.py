@@ -44,7 +44,7 @@ class TriggerChainTests(unittest.TestCase):
         camera=ChainCamera(settings)
         for key,value in (('EncoderSourceB','NA'),('EncoderOutputMode','AnyDirection'),('EncoderCounterMode','IgnoreDirection'),('SignalAlignment','FallingEdge')):camera._set_plain(key,value)
         snapshot=read_snapshot(camera,camera.geometry())
-        data=config_dict(settings);pages={page:{'slot':0,'values':{key:data[key] for key in keys}} for page,keys in PAGE_KEYS.items()}
+        data=config_dict(settings);pages={page:{'slot':0,'values':{key:data[key] for key in keys if key in data}} for page,keys in PAGE_KEYS.items()}
         rows=compare_presets(snapshot,pages)
         for field in ('encoder_source_b','encoder_output_mode','encoder_counter_mode','converter_alignment'):
             self.assertEqual(next(r for r in rows if r['field']==field)['status'],'不同')
@@ -89,7 +89,7 @@ class TriggerChainDesktopTests(unittest.TestCase):
                 page.apply_enum_choices('encoder_counter_mode',['IgnoreDirection','FollowDirection'])
                 self.assertEqual(page.controls['encoder_counter_mode'].count(),2)
                 page.apply_enum_choices('converter_alignment',['RisingEdge','FallingEdge'])
-                self.assertEqual(page.controls['converter_alignment'].itemText(page.controls['converter_alignment'].findData('')),'跟随行触发边沿')
+                self.assertEqual(page.controls['converter_alignment'].currentData(),'FallingEdge')
                 self.assertIn('Line1',page.trigger_help.text())
                 page.controls['converter_input_source'].setCurrentIndex(page.controls['converter_input_source'].findData('Line2'));page.recalculate()
                 self.assertTrue(page.encoder_trigger_group.isHidden());self.assertFalse(page.controls['encoder_source_b'].isVisible())

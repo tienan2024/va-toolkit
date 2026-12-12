@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -148,6 +149,41 @@ class NGRegionTests(unittest.TestCase):
         self.d.preview();self.wait()
         self.assertIn('放不进',self.d.message.text())
         self.assertIs(self.d.asset,asset)
+
+    def test_esc_cancels_only_the_draft_and_discarding_work_asks_first(self):
+        self.drag(self.d.ng_canvas,(165,125,235,195))
+        asset=self.d.asset;self.assertIsNotNone(asset)
+        self.d.begin_ng_roi();self.drag(self.d.ng_canvas,(100,80,300,240))
+        roi=tuple(self.d.roi);canvas=self.d.ng_canvas
+        # Esc while a range is being dragged ends that drag; the saved asset and range stay.
+        first=canvas.mapFromScene(QPointF(20,20));last=canvas.mapFromScene(QPointF(90,90))
+        QTest.mousePress(canvas.viewport(),Qt.MouseButton.LeftButton,pos=first)
+        QTest.mouseMove(canvas.viewport(),last,20)
+        QTest.keyClick(canvas,Qt.Key.Key_Escape)
+        QTest.mouseRelease(canvas.viewport(),Qt.MouseButton.LeftButton,pos=last)
+        self.app.processEvents()
+        self.assertIs(self.d.asset,asset);self.assertEqual(self.d.roi_regions(),[roi])
+        QTest.keyClick(canvas,Qt.Key.Key_Escape)  # Nothing in progress: Esc changes nothing.
+        self.assertIs(self.d.asset,asset);self.assertEqual(self.d.roi_regions(),[roi])
+        asked=[]
+        with patch.object(self.d,'confirm',side_effect=lambda title,text,accept:asked.append(text) or False):
+            self.d.ask_reset_roi();self.d.ask_clear_canvas(self.d.ok_canvas);self.d.ask_clear_canvas(canvas)
+            self.d.ng_list.selectAll();self.d.ask_remove_ng()
+        self.assertEqual(len(asked),4,asked)
+        self.assertIn('1 个生成范围',asked[0]);self.assertIn('已圈选',asked[3])
+        self.assertIs(self.d.asset,asset);self.assertEqual(self.d.roi_regions(),[roi]);self.assertEqual(len(self.d.ng_documents),1)
+        recipe=self.root/'TEST_ONLY_recipe.json';self.d.save_recipe_to(recipe)
+        with (patch('app.QFileDialog.getOpenFileName',return_value=(str(recipe),'')),
+              patch.object(self.d,'confirm',return_value=False) as confirm,patch.object(self.d,'apply_recipe') as apply):
+            self.d.load_current_recipe()
+        apply.assert_not_called();self.assertIn('替换当前的 1 张 OK、1 张 NG',confirm.call_args.args[1])
+        with patch.object(self.d,'confirm',return_value=True):
+            self.d.ask_reset_roi()
+        self.assertEqual(self.d.roi_regions(),[]);self.assertIs(self.d.asset,asset)
+        self.d.ng_mode_picker.setCurrentIndex(self.d.ng_mode_picker.findData('rectangle'))
+        with patch.object(self.d,'confirm',return_value=True):
+            self.d.ask_clear_canvas(canvas)
+        self.assertIsNone(self.d.asset)
 
 
 if __name__=='__main__':

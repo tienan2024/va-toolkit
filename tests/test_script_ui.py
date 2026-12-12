@@ -23,7 +23,7 @@ class ScriptDesktopTests(unittest.TestCase):
     def test_product_workflow_real_csharp_four_outputs_and_regression(self):
         w=ToolboxWindow();w.show();w.select_page(2);p=w.script;self.app.processEvents()
         try:
-            self.assertTrue(w.script_nav.isChecked());self.assertEqual(w.pages.count(),6)
+            self.assertTrue(w.script_nav.isChecked());self.assertEqual(w.pages.count(),7)
             p.tabs.setCurrentIndex(1);p.ai_result.setCurrentIndex(1);p.labels.setPlainText('污点，胶滴，接头')
             p.start_test('frame');self.assertTrue(p.is_busy());self.assertFalse(p.stage_button.isEnabled())
             # Closing during a compiler job must leave the window and worker alive.

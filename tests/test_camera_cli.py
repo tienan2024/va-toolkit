@@ -20,17 +20,23 @@ class CameraCLITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             config=Path(folder)/'camera.json';plan=Path(folder)/'plan.json'
             self.cli('camera-template','--output',config)
-            pending=self.cli('camera-plan','--config',config,code=1)['data']
-            self.assertTrue(pending['metrics']['frequency_pending'])
-            self.assertIsNone(pending['metrics']['line_triggers_per_cycle'])
-            data=json.loads(config.read_text(encoding='utf-8'));data['cycle_travel_mm']=429.6875
-            config.write_text(json.dumps(data),encoding='utf-8')
             result=self.cli('camera-plan','--config',config,'--output',plan)['data']
-            self.assertEqual(result['metrics']['lines_per_product'],4000);self.assertEqual(result['metrics']['recommended_line_rate_hz'],23000)
+            self.assertEqual(result['metrics']['height'],3723)
+            self.assertEqual(result['metrics']['line_triggers_per_cycle'],4000)
+            self.assertEqual(result['metrics']['height_reserve_lines'],0)
+            self.assertNotIn('cycle_travel_mm',result['settings'])
             self.assertEqual(json.loads(plan.read_text(encoding='utf-8')),result)
             self.cli('camera-template','--output',config,code=1)
-            data=json.loads(config.read_text(encoding='utf-8'));data['height_override']=3200;config.write_text(json.dumps(data),encoding='utf-8')
-            result=self.cli('camera-plan','--config',config,code=1)['data'];self.assertTrue(result['blocking'])
+            data=json.loads(config.read_text(encoding='utf-8'))
+            data.update(encoder_resolution=1200, encoder_input_multiplier=2)
+            config.write_text(json.dumps(data),encoding='utf-8')
+            updated=self.cli('camera-plan','--config',config)['data']
+            self.assertEqual(updated['metrics']['input_counts_per_cycle'],2400)
+            self.assertEqual(updated['metrics']['line_triggers_per_cycle'],4000)
+            self.assertEqual(updated['settings']['encoder_counts_per_cycle'],2400)
+            data['target_length_mm']=0.05
+            config.write_text(json.dumps(data),encoding='utf-8')
+            self.assertTrue(self.cli('camera-plan','--config',config,code=1)['data']['blocking'])
             self.cli('camera-write','--comparison',config,code=1)
 
 

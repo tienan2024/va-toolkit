@@ -1,10 +1,14 @@
 """Selector-aware comparison, ordered writes, readback and honest rollback reporting."""
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import datetime
+import hashlib
+import json
 import math
+import os
+from pathlib import Path
 import re
 import time
+import uuid
 from camera_model import (CameraError,calculate,settings_from_dict,node_id,fingerprint)
 from camera_sdk import open_camera,NodeUnavailable
 from diagnostic_log import event,snapshot
@@ -19,6 +23,37 @@ IO_SOURCE_KEYS=('EncoderSourceB','EncoderSourceA','InputSource','TriggerSource')
 
 class CameraWriteError(CameraError):
     def __init__(self,message,report):super().__init__(message);self.report=report
+
+
+class UserSetBackupError(CameraError):
+    """UserSet1 could not be copied off the camera before a write; nothing was written."""
+    def __init__(self,message,report):super().__init__(message);self.report=report
+
+
+def backup_root():
+    """Camera backups, shared with the MFA import entry."""
+    return Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'VTStudioToolbox'/'camera-backups'
+
+
+def backup_user_set(camera,root=None):
+    """Copy UserSet1 off the camera before a write overwrites it.
+
+    The file gets the name 「导入 MFA 到设备用户集1」 accepts (model_serial_User Set 1.mfa), so the toolbox can
+    put it back on the same camera.
+    """
+    data=camera.device_file('UserSet1')
+    folder=Path(root) if root else backup_root()
+    folder=folder/(datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]+'-before-write')
+    folder.mkdir(parents=True,exist_ok=False)
+    name=str(camera.device.get('model',''))+'_'+str(camera.device.get('serial',''))+'_User Set 1.mfa'
+    if re.search(r'[<>:"/\\|?*\x00-\x1f]',name):name='UserSet1-before.mfa'
+    path=folder/name;path.write_bytes(data)
+    info={'schema':'vt-camera-user-set-backup/1','status':'saved','path':str(path),'bytes':len(data),
+          'sha256':hashlib.sha256(data).hexdigest(),'device':camera.device,
+          'created_at':datetime.now().astimezone().isoformat(timespec='seconds')}
+    (folder/'backup.json').write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding='utf-8')
+    event('camera.transaction','user_set_backup_saved',path=str(path),bytes=len(data))
+    return info
 
 
 def same(a,b):
@@ -65,7 +100,14 @@ def entry_label(entry):
     return ', '.join(k+'='+str(v) for k,v in entry.get('selectors',{}).items())+' / '+entry['key'] if entry.get('selectors') else entry['key']
 
 
-def validate_value(entry,cap,geometry):
+def validate_value(entry,cap,geometry,planned=None):
+    """Check one target against a node capability.
+
+    planned holds the plan's Width/Height targets. SFNC caps OffsetX at WidthMax - current Width, so a camera at
+    full frame (the factory default) reports OffsetX 0..0 and any smaller ROI with an offset looked out of range
+    before its Width was written. With planned sizes an offset is checked against the sensor size minus the
+    target size. Writes pass no planned sizes and check the live range after Width/Height are written.
+    """
     value=entry['value'];kind=cap['kind'];key=entry['key']
     if kind in ('int','float'):
         if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value):raise CameraError(key+'需要有限数值。')
@@ -73,6 +115,9 @@ def validate_value(entry,cap,geometry):
         maximum=cap.get('max',math.inf)
         if key=='Width':maximum=max(maximum,geometry['sensor_width'])
         if key=='Height' and geometry.get('area'):maximum=max(maximum,geometry['sensor_height'])
+        if planned and key=='OffsetX' and planned.get('Width'):maximum=geometry['sensor_width']-planned['Width']
+        if planned and key=='OffsetY' and geometry.get('area') and planned.get('Height'):
+            maximum=geometry['sensor_height']-planned['Height']
         if not cap.get('min',-math.inf)<=value<=maximum:raise CameraError(key+'超出设备范围。')
     elif kind=='enum' and value not in cap['choices']:raise CameraError(key+'不支持枚举值 '+str(value))
     elif kind=='string' and len(value.encode('ascii'))>cap.get('max_length',0):raise CameraError(key+'超过设备名称长度。')
@@ -113,10 +158,10 @@ def _verify_capacity(camera,settings):
     rows=observe_trigger_state(camera,settings.frame_selector,settings.kind=='line')
     values={r['key']:r['value'] for r in rows if r['status']=='已读取'}
     maximum=values.get('ResultingLineRate');external=values.get('ResultingTriggerLineRate')
+    # Geometry planning no longer predicts encoder frequency. Keep the camera's live check.
     if settings.kind=='line' and isinstance(maximum,(int,float)) and maximum>0:
-        expected=calculate(replace(settings,auto_frequency=False))['metrics']['required_line_rate_hz']
-        required=max(expected or 0,external if isinstance(external,(int,float)) and external>0 else 0)
-        if required>maximum+1e-6:raise CameraError('目标成像设置允许的行频低于预计/已观测外部触发行频，请调整曝光、ROI或压缩并重新对比。')
+        if isinstance(external,(int,float)) and external>maximum+1e-6:
+            raise CameraError('目标成像设置允许的行频低于已观测外部触发行频，请调整曝光、ROI或压缩并重新对比。')
     return rows
 
 
@@ -125,10 +170,9 @@ def compare(camera,settings):
     plan=calculate(settings,geometry['limits']);errors=list(plan['blocking']);rows=[]
     if settings.camera_model_id and model_identity(settings.camera_model_id)!=model_identity(camera.device.get('model','')):
         errors.append('配置机型 '+settings.camera_model_id+' 与所选设备 '+str(camera.device.get('model',''))+' 不一致，请按所选设备重新计算。')
-    if settings.kind=='line' and settings.line_source=='FrequencyConverter' and settings.auto_frequency and not plan['metrics']['frequency_pending'] and (not plan['metrics']['frequency_solution'] or not plan['metrics']['frequency_solution']['limits_verified']):
-        errors.append('自动倍分频缺少设备的完整范围，请读取设备或核对节点支持。')
     if settings.sensor_width!=geometry['sensor_width']:errors.append('配置传感器宽度与设备不同，请先读取设备尺寸。')
     if settings.kind=='area' and settings.sensor_height!=geometry['sensor_height']:errors.append('配置传感器高度与设备不同，请先读取设备尺寸。')
+    planned={n['key']:n['value'] for n in plan['nodes'] if n['key'] in ('Width','Height') and not n['selectors']}
     with selectors(camera) as select:
         for entry in plan['nodes']:
             row={'entry':entry,'before':None,'capability':None,'status':'待校验','error':''}
@@ -141,7 +185,7 @@ def compare(camera,settings):
                         row['detail']='关闭帧/行触发并更新信号源后，重新读取权限并修改线路模式'
                     row['status']='依赖模式切换后校验'
                 else:
-                    validate_value(entry,cap,geometry);row['status']='保持' if same(cap['value'],entry['value']) else '修改'
+                    validate_value(entry,cap,geometry,planned);row['status']='保持' if same(cap['value'],entry['value']) else '修改'
             except NodeUnavailable as exc:
                 if entry.get('optional') and exc.access==0:row['status']='设备无此可选功能'
                 elif exc.access==1 and _dependent(entry):row['status']='依赖模式切换后校验'
@@ -257,7 +301,9 @@ def _ordered(rows):
     return sorted(rows,key=priority)
 
 
-def apply_comparison(camera,preview,progress=None):
+def apply_comparison(camera,preview,progress=None,before_write=None):
+    """Write a checked plan. before_write(camera) runs after every check passed and before the first write;
+    its result is kept in the report as user_set_backup."""
     notify=progress or (lambda message:None)
     if camera.device['uid']!=preview['device']['uid'] or not preview.get('ready'):raise CameraError('目标相机或参数对比无效，请重新读取。')
     settings=settings_from_dict(preview['plan']['settings'])
@@ -270,9 +316,11 @@ def apply_comparison(camera,preview,progress=None):
     if current['persistence']!=preview['persistence']:raise CameraError('用户集状态已变化，请重新对比。')
     if _stable_observations(current['observed_trigger_state'])!=_stable_observations(preview.get('observed_trigger_state',[])):
         raise CameraError('相机延时、缓存或超时状态已变化，请重新对比。')
+    backup=before_write(camera) if before_write else None
     report={'schema':'vt-camera-write/1','device':camera.device,'status':'running','events':[],
             'persistent_may_have_changed':False,'runtime_restored':False,'settings':preview['plan']['settings'],
             'before':[],'persistence_before':current['persistence']}
+    if backup is not None:report['user_set_backup']=backup
     originals={};changed=[];persist_started=False
     # Snapshot every readable planned value before a mode/format setter can change
     # dependent nodes implicitly, even if its own SDK call then reports failure.
@@ -303,7 +351,8 @@ def apply_comparison(camera,preview,progress=None):
                 if ident not in changed:changed.append(ident)
                 camera.write(entry['key'],cap['kind'],desired)
             after=camera.read(entry['key'],cap['kind'])['value']
-            if not same(after,desired):raise CameraError(entry['key']+'写入后读回不一致。')
+            # Show both values: a float node the device rounds (e.g. Gain) must be told apart from a refused write.
+            if not same(after,desired):raise CameraError(entry_label(entry)+'写入后读回不一致（目标 '+str(desired)+'，读回 '+str(after)+'）。')
             report['events'].append({'node':entry,'value':desired,'verified':True})
             event('camera.transaction','node_verified',node=entry,value=after)
         def verify_all(phase):
@@ -405,7 +454,6 @@ def apply_comparison(camera,preview,progress=None):
                     if key in IO_SOURCE_KEYS:return 26
                     if row[0]['selectors'].get('LineSelector'):return 28
                     if key=='ExposureMode':return 30
-                    if key=='ExposureAuto':return 31
                     if key=='ExposureTime':return 32
                     if key in ('DigitalShiftEnable','BlackLevelEnable'):return 80
                     if key in ('ExposureAuto','GainAuto'):return 90
@@ -429,15 +477,28 @@ def apply_comparison(camera,preview,progress=None):
                 report['runtime_restored']=not failures
             report.update(status='failed',error=str(exc),rollback_errors=failures)
             message='写入失败：'+str(exc)
-            if persist_started:message+='；用户集可能已改变，需检查相机状态。'
+            saved=(report.get('user_set_backup') or {}).get('path')
+            if persist_started:
+                message+='；用户集可能已改变，需检查相机状态。'
+                if saved:message+='写入前的 UserSet1 已备份到 '+saved+'，可用「导入 MFA 到设备用户集1」恢复。'
             elif failures:message+='；恢复未能全部核实，请检查执行记录。'
             else:message+='；运行参数已恢复，未执行用户集保存。'
             raise CameraWriteError(message,report) from exc
 
 
-def write_camera(preview,directory=None,progress=None):
+def write_camera(preview,directory=None,progress=None,backup=True,backup_dir=None):
+    """Write a checked plan. With backup, UserSet1 is copied off the camera first; if that fails nothing is written."""
+    notify=progress or (lambda message:None)
+    def save_backup(camera):
+        if not backup:return {'status':'skipped'}
+        notify('正在备份相机 UserSet1…')
+        try:return backup_user_set(camera,backup_dir)
+        except Exception as exc:
+            report={'schema':'vt-camera-write/1','device':camera.device,'status':'backup_failed','error':str(exc),
+                    'persistent_may_have_changed':False,'runtime_restored':True}
+            raise UserSetBackupError('写入前未能备份 UserSet1，相机未做任何修改。原因：'+str(exc),report) from exc
     try:
-        with open_camera(preview['device']['uid'],directory,write=True) as camera:result=apply_comparison(camera,preview,progress)
+        with open_camera(preview['device']['uid'],directory,write=True) as camera:result=apply_comparison(camera,preview,progress,save_backup)
         try:snapshot('camera-write-passed',result)
         except OSError:pass
         return result

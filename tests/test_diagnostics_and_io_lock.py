@@ -91,6 +91,8 @@ class DiagnosticsTests(unittest.TestCase):
                         self.assertGreaterEqual(w.camera.controls['output_mode'].findData('Output'),0)
                         self.assertGreaterEqual(w.camera.controls['output_mode'].findData('Strobe'),0)
                         w.camera.notify('TEST IO read only',True)
+                        self.assertFalse(list(Path(folder).glob('snapshot-*.json')))
+                        w.camera.failed('TEST IO transaction failed', {'status':'failed'})
                         files=list(Path(folder).glob('snapshot-*.json'));self.assertTrue(files)
                         state=json.loads(files[-1].read_text(encoding='utf-8'))['data']['state']
                         self.assertEqual(state['page'],3);self.assertIn('settings',state['camera'])

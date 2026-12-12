@@ -40,7 +40,7 @@ class CameraSnapshotTests(unittest.TestCase):
         settings=config_dict(CameraSettings())
         settings.update(require_square=True,encoder_travel_mm_per_rev=400,cycle_travel_mm=600,
                         auto_frequency=True,height_override=0,width_override=0,centered_x=True)
-        pages={page:{'slot':0,'values':{key:settings[key] for key in keys}} for page,keys in PAGE_KEYS.items()}
+        pages={page:{'slot':0,'values':{key:settings[key] for key in keys if key in settings}} for page,keys in PAGE_KEYS.items()}
         before=copy.deepcopy(pages);rows=compare_presets(snapshot,pages)
         fields={r['field'] for r in rows}
         self.assertEqual(pages,before)
@@ -65,6 +65,25 @@ class CameraSnapshotTests(unittest.TestCase):
             calibration=compare_presets(snapshot_value,{'calibration':{'slot':0,'model':'OTHER CAMERA',
                 'values':{'encoder_travel_mm_per_rev':400,'x_mm_per_px':0.1}}})
             self.assertEqual(calibration,[])
+
+    def test_strobe_switch_comparison_follows_the_write_plan(self):
+        camera=FakeCamera();snapshot=read_snapshot(camera,camera.geometry())
+        def strobe_rows(values):
+            return [r for r in compare_presets(snapshot,{'io':{'slot':0,'values':values}}) if r['field']=='strobe_enable']
+        wiring={'output0_enabled':True,'output0_line':'Line0','output0_source':'ExposureStartActive'}
+        self.assertEqual([r['value'] for r in strobe_rows({**wiring,'output_mode':'Strobe','strobe_enable':False})],[False])
+        self.assertEqual(strobe_rows({**wiring,'output_mode':'Output','strobe_enable':False}),[])
+        self.assertEqual([r['value'] for r in strobe_rows({**wiring,'output_mode':'Output','strobe_enable':True})],[True])
+
+    def test_preset_offset_is_checked_against_the_preset_roi_on_a_full_frame_camera(self):
+        camera=FakeCamera();camera._set_plain('Width',4096);camera._set_plain('OffsetX',0)
+        snapshot=read_snapshot(camera,camera.geometry())
+        rows=compare_presets(snapshot,{'imaging':{'slot':0,'values':{'width_override':3296,'offset_x':500,'centered_x':False}}})
+        by={r['field']:r for r in rows}
+        self.assertEqual((by['offset_x']['before'],by['offset_x']['status']),(0,'不同'))
+        self.assertEqual((by['width_override']['before'],by['width_override']['status']),(4096,'不同'))
+        rows=compare_presets(snapshot,{'imaging':{'slot':0,'values':{'width_override':3296,'offset_x':801,'centered_x':False}}})
+        self.assertEqual(next(r for r in rows if r['field']=='offset_x')['status'],'预设超范围')
 
     def test_unreadable_unsupported_and_out_of_range_are_never_marked_equal(self):
         camera=FakeCamera();snapshot=read_snapshot(camera,camera.geometry())
@@ -141,7 +160,8 @@ class CameraSnapshotDesktopTests(unittest.TestCase):
                 self.assertEqual(p.result_tabs.currentIndex(),2);self.assertTrue(p.write_button.isEnabled())
                 p.controls['gain'].setValue(4);self.assertFalse(p.write_button.isEnabled());self.assertEqual(p.compare_table.rowCount(),0)
                 p.recalculate();preview=compare(camera,p.settings());p.finished_result('compare',preview);p.update_actions()
-                with patch.object(p,'launch') as launch:p.start_write();launch.assert_called_once_with('write',preview)
+                with patch.object(p,'confirm_write',return_value=True),patch.object(p,'launch') as launch:
+                    p.start_write();launch.assert_called_once_with('write',preview)
                 report=apply_comparison(camera,preview);self.assertEqual(report['status'],'passed')
                 self.assertEqual(camera.commands,['UserSetSave','UserSetLoad'])
                 self.assertEqual(camera.read('UserSetDefault','enum')['value'],'UserSet1')

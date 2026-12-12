@@ -15,7 +15,7 @@ QPushButton:focus, QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpin
 QPushButton:disabled { color: #8b96a4; background: #edf0f4; border-color: #d6dce5; }
 QPushButton#Primary { background: #5842b6; color: #ffffff; border-color: #5842b6; font-weight: 600; }
 QPushButton#Primary:hover { background: #41308d; border-color: #41308d; }
-QPushButton#Primary:disabled { background: #e8e6ed; border-color: #d9d6e0; color: #686475; }
+QPushButton#Primary:disabled { background: #edf0f4; border-color: #d6dce5; color: #8b96a4; font-weight: normal; }
 QPushButton#CanvasTool { padding: 7px 9px; background: #ffffff; border: 1px solid #d1dae5; }
 QPushButton#CanvasTool:checked { background: #eeebfc; color: #493694; border-color: #5842b6; font-weight: 600; }
 QGroupBox { font-weight: 600; border: 0; border-top: 1px solid #d8dfe8; margin-top: 16px; padding-top: 16px; }
@@ -125,6 +125,7 @@ QSpinBox[vtCompact="true"]::up-button, QDoubleSpinBox[vtCompact="true"]::up-butt
 QSpinBox[vtCompact="true"]::down-button, QDoubleSpinBox[vtCompact="true"]::down-button { right: 20px; width: 19px; height: 26px; }
 QLineEdit[vtCompact="true"], QComboBox[vtCompact="true"] { padding-top: 3px; padding-bottom: 3px; }
 QComboBox[vtStaged="true"] { border: 1px solid #3b9872; font-weight: 600; }
+QComboBox[vtModified="true"] { border: 1px solid #c27a3d; font-weight: 600; }
 QSpinBox[vtNoButtons="true"], QDoubleSpinBox[vtNoButtons="true"] { padding-left: 11px; padding-right: 11px; }
 QScrollBar:horizontal { background: #edf0f5; height: 9px; margin: 1px; }
 QScrollBar::handle:horizontal { background: #b9c3d0; min-width: 26px; border-radius: 4px; }
@@ -134,6 +135,15 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: t
 SHARED_POPUP=CAMERA_POPUP
 THEME+='\n'+SHARED_CONTROLS+'''
 QWidget#ModeMarker { background:#5842b6; border-radius:1px; }
+QGraphicsView#StationCanvas { background: #fbfcfd; border: 1px solid #c9d5dd; }
+QWidget#StationLibrary, QWidget#StationInspector, QWidget#StationMountControls { background: #ffffff; }
+QToolButton#StationPart { background: #f8fafb; border: 1px solid #d6dfe6; border-radius: 5px; padding: 2px; color: #263b50; }
+QToolButton#StationPart:hover { background: #eef3f6; border-color: #92a6b7; }
+QToolButton#StationPart:pressed, QToolButton#StationPart:focus { border-color: #5842b6; }
+QListWidget#StationPartList { padding: 2px; }
+QListWidget#StationPartList::item { padding: 5px 3px; }
+QLabel#StationOptics { background: #eef4f7; color: #294b60; border-radius: 4px; padding: 6px 8px; }
+QWidget#StationInspector QDoubleSpinBox:disabled { color: #54677a; background: #f4f6f8; border-color: #e1e6eb; }
 QToolButton#ValueLock { background:#f5f7fa; border:1px solid #cbd0d6; border-left:0; border-top-right-radius:7px; border-bottom-right-radius:7px; }
 QToolButton#ValueLock:hover { background:#e8eef4; }
 QToolButton#ValueLock:checked { background:#eeebfc; }

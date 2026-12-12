@@ -1,6 +1,6 @@
 # VT 原生缺陷多边形 XML 导出
 
-最后更新：2026-11-12
+最后更新：2026-12-08
 
 6.6起，勾选“VT XML”后，每张BMP旁写入同名多边形XML。多边形来自最终8位量化后的实际变化像素掩膜，PNG掩膜继续保留；JSON的bbox_xyxy仍是定位摘要。6.5旧批次的矩形XML不自动重写。
 
@@ -32,6 +32,12 @@
 
 CLI仍使用--xml vt-flaw或--xml none，旧配方export_vt_xml开关不变。record保存vt_xml相对路径、vt_xml_profile=visiontrain-2.2-flaw-polygon、vt_xml_polygon_count、vt_xml_point_count和vt_xml_coordinates=vt-2.2-native-scan-offset-minus-one。
 
-原“尺寸与原点”模块仍对已有XML原样复制，文件名及坐标均不修改；新多边形XML复制后字节一致。验证包括全部511种非空3×3掩膜、复杂凹形/孔洞/岛/细线/边缘点，以及本机VT原生读取点序列并栅格化为训练掩膜后与PNG逐像素比较。验证记录见verification/vt_polygon_native_validation.json，原生探针和官方DLL仅存在被忽略的本机验证目录。
+多边形导出验证包括全部 511 种非空 3×3 掩膜、复杂凹形、孔洞、岛、细线和边缘点，以及本机 VT 原生读取点序列并栅格化为训练掩膜后与 PNG 逐像素比较。验证记录见 verification/vt_polygon_native_validation.json，原生探针和官方 DLL 仅存在被忽略的本机验证目录。
+
+## 转换已有标注
+
+从 7.22.8 起，“尺寸与原点”启用“保留 XML 标注”时，以及缺陷合成页另存颜色格式副本时，会在输出图片目录生成 `FlawFileMenu.txt`。文件为 UTF-8，使用 CRLF 换行，每行写入实际的输出图片名和编号，例如 `TrainSeries_1_TEST.bmp;87`。转换会在源图片目录及相关上级目录查找索引，复用已有编号。新增或冲突条目在当前最大编号之后分配。索引仅登记有配套 XML 的转换结果，来源是 VT 原生缺陷 XML 或原索引中登记的条目。
+
+VT 原生 XML 的 `_ImagePath` 指向转换后的图片，区域坐标保持原值。图片、同名 XML 和索引一起导入，源目录文件保持原样。
 
 本轮没有在VT界面中训练模型或验证训练收益。当前“缺陷”仍按像素是否变化定义，未增加可见性阈值或人工边界修正；轮廓精确并不保证语义标注一定正确。

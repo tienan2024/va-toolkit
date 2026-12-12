@@ -5,9 +5,18 @@ import json
 import math
 from pathlib import Path
 import re
-from camera_options import model_preset,preferred_frame_selector
+from camera_options import LENSES,model_preset,preferred_frame_selector
 
 SCHEMA='vt-camera-config/2'
+MAX_ENCODER_COUNT = 2_147_483_647
+DEFAULT_ENCODER_INPUTS = (1000, 2)
+LEGACY_LINE_PLANNING_FIELDS = frozenset({
+    'encoder_travel_mm_per_rev', 'frequency_tolerance_percent',
+    'frequency_strategy', 'height_rounding', 'cycle_idle_lines', 'cycle_travel_mm',
+    'frame_height_mode', 'measured_product_rows', 'line_height_reference',
+    'ppr', 'edge_factor', 'encoder_revs', 'rate_margin_percent',
+    'line_y_source', 'calibration_length_mm', 'calibration_rows',
+})
 
 
 class CameraError(ValueError):pass
@@ -20,6 +29,9 @@ class CameraSettings:
     optics_method:str='quick'
     principal_plane_offset_mm:float=0
     auto_frequency:bool=False
+    encoder_counts_per_cycle: int = math.prod(DEFAULT_ENCODER_INPUTS)
+    encoder_resolution: int = 0
+    encoder_input_multiplier: int = 0
     encoder_travel_mm_per_rev:float=0
     frequency_tolerance_percent:float=1
     framing_source:str='legacy'
@@ -101,11 +113,29 @@ class CameraSettings:
     reverse_x:bool=False
     black_level:float=-1
     device_name:str=''
+    # Zero uses optical precision. A measured width uses original, unscaled image pixels.
+    measured_product_width_px: float = 0
+    # Former line-planning inputs are accepted when opening existing configs.
+    frame_height_mode: str = 'product'
+    measured_product_rows: int = 0
+    line_height_reference: dict[str,int] = field(default_factory=dict)
+
+    @property
+    def effective_encoder_count(self):
+        if self.encoder_resolution:
+            return self.encoder_resolution * self.encoder_input_multiplier
+        return self.encoder_counts_per_cycle
 
     def validate(self):
         for field in fields(self):
             value=getattr(self,field.name)
-            if field.name == 'line_inverters':
+            if field.name == 'line_height_reference':
+                if not isinstance(value, dict) or (value and (
+                    set(value) != {'sensor_width', 'product_width', 'product_height', 'height'} or
+                    any(type(item) is not int or not 1 <= item <= 2_147_483_647 for item in value.values())
+                )):
+                    raise CameraError('模板图高参考值无效。')
+            elif field.name == 'line_inverters':
                 if not isinstance(value,dict) or len(value)>128 or any(
                     not isinstance(line,str) or not re.fullmatch(r'Line[0-9]{1,3}',line) or type(inverted) is not bool
                     for line,inverted in value.items()
@@ -121,22 +151,24 @@ class CameraSettings:
         if self.kind not in ('line','area') or self.precision_source not in ('fov','precision','optics') or self.line_y_source not in ('precision','calibration','square','legacy'):raise CameraError('相机类型或精度来源无效。')
         for name in ('working_distance_mm','sensor_width','sensor_height','target_width_mm','target_length_mm',
                      'fov_width_mm','fov_height_mm','x_mm_per_px','y_mm_per_px','calibration_length_mm','calibration_rows','ppr','encoder_revs',
-                     'pre_divider','multiplier','post_divider','products_per_minute','exposure_us'):
+                     'pre_divider','multiplier','post_divider','products_per_minute','exposure_us',
+                     'encoder_counts_per_cycle'):
             if getattr(self,name)<=0:raise CameraError(name+' 必须大于0。')
-        if self.edge_factor not in (1,2,4):raise CameraError('计数倍率应为1、2或4，以相机实际计数为准。')
-        if self.kind=='line' and not self.auto_frequency and any(not 1<=getattr(self,k)<=5 for k in ('pre_divider','multiplier','post_divider')):
+        if (self.encoder_resolution, self.encoder_input_multiplier) != (0, 0):
+            if self.encoder_resolution < 1 or self.encoder_input_multiplier < 1:
+                raise CameraError('编码器分辨率和输入倍率必须同时填写，且为正整数。')
+            if self.effective_encoder_count > MAX_ENCODER_COUNT:
+                raise CameraError(f'每周期有效脉冲超过 {MAX_ENCODER_COUNT}，请降低编码器分辨率或输入倍率。')
+        if self.kind=='line' and self.line_source=='FrequencyConverter' and any(not 1<=getattr(self,k)<=5 for k in ('pre_divider','multiplier','post_divider')):
             raise CameraError('预分频、倍频、后分频必须分别在1～5以内。')
         if self.optics_direction not in ('wd_to_precision','precision_to_wd'):raise CameraError('工作距离与精度的计算方向无效。')
         if self.optics_method not in ('quick','thin_lens'):raise CameraError('光学计算模式无效。')
-        if self.framing_source not in ('legacy','material','distance') or self.frequency_strategy not in ('pitch','cycle'):raise CameraError('视野或倍分频计算方式无效。')
+        if self.framing_source not in ('legacy','material','distance'):raise CameraError('视野计算方式无效。')
         margin_valid=(self.horizontal_margin_percent>=-100 if self.framing_source=='distance' else
                       self.horizontal_margin_percent>-100 if self.framing_source=='material' else 0<=self.horizontal_margin_percent<=1000)
-        if not margin_valid or self.height_rounding<1 or self.cycle_idle_lines<0 or self.cycle_travel_mm<0:raise CameraError('余量、图高步长或周期参数无效。')
+        if not margin_valid:raise CameraError('横向余量无效。')
         if self.vertical_margin_percent!=-1 and not 0<=self.vertical_margin_percent<=1000:raise CameraError('纵向余量应在0～1000%，旧配置兼容值为-1。')
-        if self.kind=='line' and self.frequency_strategy=='cycle' and self.cycle_idle_lines<1:raise CameraError('周期方案必须预留至少1行的采集空档。')
         if self.framing_source!='legacy' and (self.pixel_pitch_um<=0 or self.focal_length_mm<=0):raise CameraError('视野计算需要有效的像元尺寸和焦距。')
-        if self.kind=='line' and self.line_source=='FrequencyConverter' and self.auto_frequency and self.frequency_strategy=='pitch' and self.encoder_travel_mm_per_rev<=0:raise CameraError('按走料精度计算倍分频需要填写编码器每圈对应的实际走料长度。')
-        if not 0<=self.frequency_tolerance_percent<=100:raise CameraError('采样误差容差应在0～100%。')
         inverse=self.framing_source=='material' or (self.framing_source=='legacy' and self.optics_direction=='precision_to_wd')
         optical_wd=self.x_mm_per_px*self.focal_length_mm/(self.pixel_pitch_um/1000) if self.pixel_pitch_um>0 and inverse else self.working_distance_mm
         if self.framing_source=='material':optical_wd=_material_pitch(self)*self.focal_length_mm/(self.pixel_pitch_um/1000)
@@ -146,7 +178,7 @@ class CameraSettings:
         if (self.precision_source=='optics' or self.framing_source!='legacy') and (self.focal_length_mm<=0 or self.pixel_pitch_um<=0 or optical_wd<=self.focal_length_mm):
             raise CameraError('镜头估算需填写焦距、像元尺寸，且工作距离应大于焦距；实际精度请用实测视野校准。')
         if not 0<=self.rate_margin_percent<=100 or not 0<=self.square_tolerance_percent<=100:raise CameraError('余量/精度容差应在0～100%。')
-        for name in ('width_override','height_override','offset_x','offset_y','a_debounce_ns','z_debounce_ns','strobe_duration_us','line_rate_override','gain','image_horizontal_margin_mm','image_vertical_margin_mm','focal_length_mm','pixel_pitch_um'):
+        for name in ('width_override','height_override','offset_x','offset_y','a_debounce_ns','z_debounce_ns','strobe_duration_us','line_rate_override','gain','image_horizontal_margin_mm','image_vertical_margin_mm','focal_length_mm','pixel_pitch_um','measured_product_width_px'):
             if getattr(self,name)<0:raise CameraError(name+' 不能为负数。')
         if self.digital_shift < -1 or self.black_level < -1:raise CameraError('未设置增益/黑电平用-1，设置值不能为负。')
         if min(self.frame_delay_us,self.strobe_delay_us,self.strobe_pre_delay_us)<-1 or -1<self.frame_delay_us<0:
@@ -156,16 +188,41 @@ class CameraSettings:
         if not self.encoder_output_mode or not self.encoder_counter_mode or not self.converter_input_source:raise CameraError('编码器模式及分频器输入源不能为空。')
         if self.encoder_source_b!='NA' and not re.fullmatch(r'Line\d{1,2}',self.encoder_source_b):raise CameraError('编码器B相须为有效Line或NA。')
         if not self.line_source or len(self.line_source)>128:raise CameraError('行触发源不能为空或过长。')
-        used=[self.frame_line] if self.kind=='line' or (self.frame_trigger_enabled and self.frame_line!='Software') else []
-        if self.kind=='line':used.extend(line_inputs(self))
-        if self.output0_enabled:used.append(self.output0_line)
-        if self.output4_enabled:used.append(self.output4_line)
-        if any(not re.fullmatch(r'Line\d{1,2}',line) for line in used) or len(used)!=len(set(used)):raise CameraError('帧、编码器和输出IO须使用不同的有效Line。')
+        roles = []
+        if self.kind == 'line' or (self.frame_trigger_enabled and self.frame_line != 'Software'):
+            roles.append((self.frame_line, '帧触发（采集触发）'))
+        if self.kind == 'line':
+            labels = ('编码器 A 相（采集触发）', '编码器 B 相（采集触发）') if uses_encoder(self) else ('行触发链输入（采集触发）',)
+            roles.extend(zip(line_inputs(self), labels))
+        if self.output0_enabled:
+            roles.append((self.output0_line, '输出 1（数字 IO）'))
+        if self.output4_enabled:
+            roles.append((self.output4_line, '输出 2（数字 IO）'))
+        assigned = {}
+        for line, role in roles:
+            if not re.fullmatch(r'Line\d{1,2}', line):
+                raise CameraError(f'{role}需要有效的线路编号。')
+            if line in assigned:
+                raise CameraError(f'{line} 同时用于{assigned[line]}和{role}。')
+            assigned[line] = role
         if self.device_name and (not self.device_name.isascii() or not all(32<=ord(c)<127 for c in self.device_name)):raise CameraError('DeviceUserID使用可打印ASCII名称，字节长度以设备读回为准。')
         return self
 
 
-def config_dict(settings):return {'schema':SCHEMA,**asdict(settings)}
+def config_dict(settings):
+    unused = LEGACY_LINE_PLANNING_FIELDS
+    if settings.kind == 'line':
+        unused |= {'height_override', 'vertical_margin_percent', 'image_vertical_margin_mm'}
+    data = {key: value for key, value in asdict(settings).items() if key not in unused}
+    width = settings.measured_product_width_px
+    if isinstance(width, float) and width.is_integer():
+        data['measured_product_width_px'] = int(width)
+    if settings.encoder_resolution or settings.encoder_input_multiplier:
+        data['encoder_counts_per_cycle'] = settings.effective_encoder_count
+    else:
+        data.pop('encoder_resolution')
+        data.pop('encoder_input_multiplier')
+    return {'schema': SCHEMA, **data}
 
 
 def uses_encoder(settings):
@@ -179,17 +236,46 @@ def line_inputs(settings):
 
 
 def workflow_settings():
-    """Operator example; physical motion calibration is deliberately unspecified."""
+    """Offline line-scan example with automatic device factor selection."""
     return CameraSettings(camera_model_id='MV-CL024-91GC',sensor_width=2048,sensor_height=3,
         focal_length_mm=12,pixel_pitch_um=7,precision_source='optics',
         framing_source='material',horizontal_margin_percent=10,vertical_margin_percent=2,target_width_mm=200,target_length_mm=400,
-        frequency_strategy='cycle',auto_frequency=True,line_y_source='square',height_rounding=100,
-        cycle_idle_lines=100,ppr=1000,edge_factor=1,encoder_revs=1,pixel_format='',gain=0,products_per_minute=300,frequency_tolerance_percent=15)
+        pixel_format='',gain=0,products_per_minute=300,auto_frequency=True)
 
 
 def reference_settings():
     path = Path(__file__).with_name('assets') / 'camera-reference-cl024-91gm.json'
     return settings_from_dict(json.loads(path.read_text(encoding='utf-8-sig')))
+
+
+def legacy_encoder_count(values):
+    """Convert the old three-field encoder input when it represents whole pulses."""
+    fields = ('ppr', 'edge_factor', 'encoder_revs')
+    counts = [values.get(key) for key in fields]
+    limit = MAX_ENCODER_COUNT
+    if not all(type(count) in (int, float) and 0 < count <= limit for count in counts):
+        return None
+    total = math.prod(counts)
+    return int(total) if 1 <= total <= limit and total == int(total) else None
+
+
+def migrated_encoder_fields(values):
+    """Keep the old pulse total and restore the two inputs when possible."""
+    if {'encoder_counts_per_cycle', 'encoder_resolution', 'encoder_input_multiplier'} & values.keys():
+        return {}
+    count = legacy_encoder_count(values)
+    if count is None:
+        return {}
+    result = {'encoder_counts_per_cycle': count}
+    resolution = values['ppr']
+    multiplier = values['edge_factor'] * values['encoder_revs']
+    if resolution == int(resolution) and multiplier == int(multiplier):
+        result.update(encoder_resolution=int(resolution), encoder_input_multiplier=int(multiplier))
+    return result
+
+
+def encoder_inputs_from_count(count):
+    return DEFAULT_ENCODER_INPUTS if count == math.prod(DEFAULT_ENCODER_INPUTS) else (count, 1)
 
 
 def settings_from_dict(value):
@@ -198,6 +284,8 @@ def settings_from_dict(value):
     if value['schema']=='vt-camera-config/1':
         legacy={'product_pitch_mm','image_top_margin_mm','image_bottom_margin_mm','allow_overheight'}
         added={'line_source','line_y_source','calibration_length_mm','calibration_rows','image_horizontal_margin_mm','image_vertical_margin_mm','optics_direction','camera_model_id','optics_method','principal_plane_offset_mm','auto_frequency','encoder_travel_mm_per_rev','frequency_tolerance_percent','framing_source','horizontal_margin_percent','vertical_margin_percent','frequency_strategy','height_rounding','cycle_idle_lines','cycle_travel_mm'}
+        added.update(('frame_height_mode','measured_product_width_px','measured_product_rows','line_height_reference',
+                      'encoder_counts_per_cycle','encoder_resolution','encoder_input_multiplier'))
         if set(value)-(allowed-added)-legacy-{'schema'}:raise CameraError('旧相机配置含未知字段。')
         def old_number(key,default,positive=False):
             number=value.get(key,default)
@@ -207,12 +295,15 @@ def settings_from_dict(value):
         migrated['image_vertical_margin_mm']=old_number('image_top_margin_mm',0)+old_number('image_bottom_margin_mm',0)
         settings=CameraSettings(**migrated).validate()
         if settings.kind=='line':
+            settings = replace(settings, **migrated_encoder_fields(migrated))
             cycle=settings.ppr*settings.edge_factor*settings.encoder_revs*settings.multiplier/(settings.pre_divider*settings.post_divider)
             settings.y_mm_per_px=old_number('product_pitch_mm',300,True)/cycle
             settings.line_y_source='legacy'
         return settings.validate()
     if set(value)-allowed-{'schema'}:raise CameraError('相机配置含未知字段。')
-    return CameraSettings(**{k:v for k,v in value.items() if k in allowed}).validate()
+    active = {k:v for k,v in value.items() if k in allowed and k not in LEGACY_LINE_PLANNING_FIELDS}
+    active.update(migrated_encoder_fields(value))
+    return CameraSettings(**active).validate()
 
 
 def node(key,kind,value,selectors=None):
@@ -226,6 +317,10 @@ def fingerprint(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ens
 
 
 def _target_fov(s):
+    if s.kind == 'line':
+        width = (s.target_width_mm + s.image_horizontal_margin_mm if s.framing_source == 'legacy'
+                 else s.target_width_mm * (1 + s.horizontal_margin_percent / 100))
+        return width, s.target_length_mm
     if s.framing_source!='legacy':
         return (s.target_width_mm*(1+s.horizontal_margin_percent/100),
                 s.target_length_mm*(1+s.vertical_margin_percent/100) if s.vertical_margin_percent>=0
@@ -235,126 +330,157 @@ def _target_fov(s):
 
 def _material_pitch(s):
     width,height=_target_fov(s)
-    pitch=width/s.sensor_width
+    acquisition_width = s.width_override if s.kind == 'line' and s.width_override else s.sensor_width
+    pitch=width/acquisition_width
     if s.kind=='area':
         pitch=max(pitch,height/s.sensor_height)
     return pitch
 
 
-def calculate(settings,limits=None):
-    s=settings.validate();warnings=[];blocking=[]
-    area=s.kind=='area'
+def _line_frame_height(target_height, capability):
+    """Use the target height, rounded down only when required by the camera."""
+    minimum = max(1, int(capability.get('min', 1)))
+    # If a node starts at zero, the step still aligns to zero. A Height of zero remains invalid.
+    step_origin = int(capability.get('min', 0))
+    increment = max(1, int(capability.get('inc', 1)))
+    maximum_height = min(target_height, capability.get('max', target_height))
+    height = step_origin + (maximum_height - step_origin) // increment * increment
+    return int(height) if height >= minimum else None
+
+
+def calculate(settings, limits=None):
+    """Convert workstation measurements into a camera plan without touching the device."""
+    s = settings.validate()
+    limits = limits or {}
+    warnings = []
+    blocking = []
+    area = s.kind == 'area'
     area_by_distance=area and s.framing_source=='distance'
     frame_enabled=not area or s.frame_trigger_enabled
     software_frame=area and s.frame_line=='Software'
     model=model_preset(s.camera_model_id) or {}
     cs050=area and model.get('reference_fps') is not None
-    dx=s.fov_width_mm/s.sensor_width if s.precision_source=='fov' else s.x_mm_per_px
+    horizontal_pitch=s.fov_width_mm/s.sensor_width if s.precision_source=='fov' else s.x_mm_per_px
     if s.precision_source=='optics':
-        dx=s.x_mm_per_px if s.optics_direction=='precision_to_wd' else s.pixel_pitch_um/1000*s.working_distance_mm/s.focal_length_mm
+        horizontal_pitch=s.x_mm_per_px if s.optics_direction=='precision_to_wd' else s.pixel_pitch_um/1000*s.working_distance_mm/s.focal_length_mm
         if s.optics_method=='thin_lens':
-            if s.optics_direction=='wd_to_precision':dx=s.pixel_pitch_um/1000*(s.working_distance_mm+s.principal_plane_offset_mm-s.focal_length_mm)/s.focal_length_mm
+            if s.optics_direction=='wd_to_precision':horizontal_pitch=s.pixel_pitch_um/1000*(s.working_distance_mm+s.principal_plane_offset_mm-s.focal_length_mm)/s.focal_length_mm
             warnings.append('薄透镜近轴模型，物距从前主平面计；主平面未知、畸变及对焦变化须用实测视野校准，不是测量精度保证。')
         else:warnings.append('镜头参数为远距近似估算，请用实测视野校准；线扫Y精度仍由编码器决定。' if s.kind=='line' else '镜头参数按方形像元作远距近似估算，请用实测视野校准。')
-    target_fov_w,target_fov_h=_target_fov(s)
-    if s.framing_source=='material':dx=_material_pitch(s)
+    target_width_mm,target_length_mm=_target_fov(s)
+    if s.framing_source=='material':horizontal_pitch=_material_pitch(s)
     elif s.framing_source=='distance':
         object_distance=s.working_distance_mm+(s.principal_plane_offset_mm-s.focal_length_mm if s.optics_method=='thin_lens' else 0)
         if object_distance<=0:raise CameraError('工作距离及主平面偏移不能形成有效视野。')
-        dx=s.pixel_pitch_um/1000*object_distance/s.focal_length_mm
-    fov_x=dx*s.sensor_width
-    if s.framing_source=='distance':target_fov_w=fov_x
-    if area_by_distance:target_fov_h=dx*s.sensor_height
-    cycle=s.kind=='line' and s.frequency_strategy=='cycle'
-    converter=s.line_source=='FrequencyConverter'
-    if s.kind=='line' and converter and s.converter_input_source=='NA':blocking.append('分频器输入源为NA，不能生成有效行触发。')
-    cycle_calibrated=cycle and converter and s.cycle_travel_mm>0
-    cycle_pending=cycle and s.auto_frequency and not cycle_calibrated
-    counts=s.ppr*s.edge_factor*s.encoder_revs if s.kind=='line' else None
-    lines=s.ppr*s.edge_factor*s.encoder_revs*s.multiplier/(s.pre_divider*s.post_divider) if s.kind=='line' else None
-    if not converter:lines=None;cycle_pending=False
-    dy=s.y_mm_per_px if s.kind=='line' else (s.fov_height_mm/s.sensor_height if s.precision_source=='fov' else s.y_mm_per_px)
-    if s.kind=='line':
-        if s.line_y_source=='calibration':dy=s.calibration_length_mm/s.calibration_rows
-        elif s.line_y_source=='square':
-            dy=dx
-            if not cycle_calibrated:warnings.append('Y精度按方形像素规划，尚未证明编码器实际采样一致；请用原始产品图标定核对。')
-        elif s.line_y_source=='legacy':blocking.append('旧配置已迁移：Y精度来自旧产品节距换算，请在工位标定中选择并确认新的Y精度来源后再写入。')
-    if cycle:dy=dx
-    frequency_solution=None;target_dy=dy
-    if cycle and converter:
-        if cycle_calibrated:
-            if s.auto_frequency:
-                from camera_frequency import solve_frequency
-                frequency_solution=solve_frequency(s.cycle_travel_mm/(counts*target_dy),limits)
-                frequency_solution['strategy']='measured_cycle'
-                s=replace(s,**{key:frequency_solution[key] for key in ('pre_divider','multiplier','post_divider')})
-                lines=counts*frequency_solution['ratio']
-                if not frequency_solution['limits_verified']:warnings.append('倍分频使用离线参考范围，连接后按设备范围核对。')
-            dy=s.cycle_travel_mm/lines
-            if abs(100*(dy/target_dy-1))>s.frequency_tolerance_percent+1e-9:
-                blocking.append('设备倍分频不能满足目标纵向精度，请调整因子或光学精度；不能为凑够周期行数而改变采样比例。')
+        horizontal_pitch=s.pixel_pitch_um/1000*object_distance/s.focal_length_mm
+    frame_width = s.width_override if not area and s.width_override else s.sensor_width
+    optical_fov_width = horizontal_pitch * frame_width
+    if s.framing_source == 'distance':
+        target_width_mm = optical_fov_width
+
+    if area:
+        line_pitch = (s.fov_height_mm / s.sensor_height
+                      if s.precision_source == 'fov' else s.y_mm_per_px)
+        if s.precision_source == 'optics' or s.framing_source != 'legacy':
+            line_pitch = horizontal_pitch
+        if area_by_distance:
+            target_length_mm = line_pitch * s.sensor_height
+    else:
+        # 相机实拍的纵向精度由行触发决定。此值仅用于方形像素覆盖示意。
+        line_pitch = horizontal_pitch
+
+    converter = not area and s.line_source == 'FrequencyConverter'
+    if converter and s.converter_input_source == 'NA':
+        blocking.append('分频器输入源为NA，不能生成有效行触发。')
+    rate = int(s.line_rate_override)
+    if not area and s.limit_line_rate:
+        if rate < 1:
+            blocking.append('启用手动行频时请填写行频上限。')
+        elif s.exposure_us >= 1_000_000 / rate:
+            blocking.append('曝光时间必须小于手动行频对应的行周期。')
+
+    product_rows = math.ceil(s.target_length_mm / line_pitch - 1e-10)
+    product_columns = math.ceil(s.target_width_mm / horizontal_pitch - 1e-10)
+    physical_width = s.target_width_mm if area_by_distance else target_width_mm
+    if not area and s.framing_source != 'legacy':
+        minimum_width = product_columns
+    else:
+        minimum_width = math.ceil(physical_width / horizontal_pitch - 1e-10)
+
+    full_area = area and s.framing_source != 'legacy'
+    default_width = s.sensor_width if s.framing_source != 'legacy' else minimum_width
+
+    def align(value, key, up=True):
+        capability = limits.get(key, {})
+        minimum = capability.get('min', 0)
+        step = max(1, capability.get('inc', 1))
+        round_steps = math.ceil if up else math.floor
+        return int(minimum + round_steps((value - minimum) / step) * step)
+
+    width = s.width_override or align(default_width, 'Width', not full_area)
+    product_aspect_ratio = s.target_length_mm / s.target_width_mm
+    theoretical_height = None
+    product_width_px = None
+    frequency_solution = None
+    input_count = None
+    cycle_output = None
+    planned_factors = (s.pre_divider, s.multiplier, s.post_divider)
+    if area:
+        background_rows = math.ceil((target_length_mm - s.target_length_mm) / line_pitch - 1e-10)
+        if area_by_distance:
+            minimum_height = product_rows
+        elif s.framing_source != 'legacy' and s.vertical_margin_percent >= 0:
+            minimum_height = math.ceil(target_length_mm / line_pitch - 1e-10)
         else:
-            blocking.append('请填写每周期实际走料距离，才能计算或校验倍分频及纵向精度。')
-            if cycle_pending:lines=None
-    if s.kind=='line' and s.auto_frequency and not cycle and converter:
-        from camera_frequency import solve_frequency
-        frequency_solution=solve_frequency(s.encoder_travel_mm_per_rev/(s.ppr*s.edge_factor*dy),limits)
-        s=replace(s,**{key:frequency_solution[key] for key in ('pre_divider','multiplier','post_divider')})
-        dy=s.encoder_travel_mm_per_rev/(s.ppr*s.edge_factor*frequency_solution['ratio'])
-        lines=s.ppr*s.edge_factor*s.encoder_revs*frequency_solution['ratio']
-        if abs(100*(dy/target_dy-1))>s.frequency_tolerance_percent+1e-9:blocking.append('设备整数倍分频无法满足目标Y采样容差，请调整工位或目标精度。')
-        if not frequency_solution['limits_verified']:warnings.append('倍分频使用1～5规划范围，连接相机后须按设备范围重算；不是设备支持保证。')
-    if s.kind=='line' and not converter:
-        warnings.append('当前行触发源为'+s.line_source+'，倍分频不参与此行触发链；图高按输入精度规划，实际行节拍及采样请按该信号源核对。')
-        if s.limit_line_rate and not s.line_rate_override:blocking.append('当前行触发源不能自动估算行频，请填写手动行频上限或关闭行频限制。')
-    if s.kind=='area' and (s.precision_source=='optics' or s.framing_source!='legacy'):dy=dx
-    product_h=math.ceil(s.target_length_mm/dy-1e-10)
-    material_w=math.ceil(s.target_width_mm/dx-1e-10)
-    target_mode=s.framing_source!='legacy' and s.vertical_margin_percent>=0
-    margin_h=math.ceil((target_fov_h-s.target_length_mm)/dy-1e-10)
-    physical_width=s.target_width_mm if area_by_distance else target_fov_w
-    needed_w=math.ceil(physical_width/dx-1e-10) if area or s.framing_source=='legacy' else s.sensor_width
-    needed_h=product_h if area_by_distance else (math.ceil(target_fov_h/dy-1e-10) if target_mode else product_h+margin_h)
-    full_area=area and s.framing_source!='legacy'
-    width=s.width_override or (s.sensor_width if full_area else needed_w)
-    height=s.height_override or (s.sensor_height if full_area else needed_h)
-    if cycle and not s.height_override:height=math.ceil(needed_h/s.height_rounding)*s.height_rounding
-    limits=limits or {}
-    def align(value,key,up=True):
-        cap=limits.get(key,{});minimum=cap.get('min',0);step=max(1,cap.get('inc',1))
-        return int(minimum+(math.ceil if up else math.floor)((value-minimum)/step)*step)
-    if not s.width_override:width=align(width,'Width',not full_area)
-    if not s.height_override:height=align(height,'Height',not full_area)
-    if cycle and lines is not None:
-        if math.floor(lines+1e-8)-height<s.cycle_idle_lines:
-            blocking.append('按实际采样计算的周期行触发数不足以容纳图高和预留空档，请调整留白、图高取整、空档或工位周期；不要直接增大倍频。')
-    if s.framing_source!='legacy' and fov_x<s.target_width_mm-1e-8:blocking.append('当前工作距离对应视野小于材料宽度。')
+            minimum_height = product_rows + background_rows
+        default_height = s.sensor_height if full_area else minimum_height
+        height = s.height_override or align(default_height, 'Height', not full_area)
+    else:
+        # Use the product's columns, excluding the surrounding field of view.
+        product_width_px = s.measured_product_width_px or s.target_width_mm / horizontal_pitch
+        unrounded_height = product_width_px * product_aspect_ratio
+        theoretical_height = math.floor(unrounded_height)
+        height = _line_frame_height(theoretical_height, limits.get('Height', {}))
+        product_columns = math.ceil(product_width_px - 1e-10)
+        product_rows = math.ceil(unrounded_height - 1e-9)
+        minimum_width = max(minimum_width, product_columns)
+        minimum_height = height
+        background_rows = max(0, height - product_rows) if height is not None else None
+        if height is None:
+            blocking.append(f'目标图高 {theoretical_height} 行没有可用的取图高度，请核对材料尺寸、像素宽度和相机范围。')
+        if converter:
+            from camera_frequency import cycle_output_count, solve_cycle_output
+            input_count = s.effective_encoder_count
+            if s.auto_frequency and theoretical_height > 0:
+                try:
+                    frequency_solution = solve_cycle_output(input_count, theoretical_height, limits)
+                except CameraError as exc:
+                    blocking.append(str(exc))
+                else:
+                    planned_factors = tuple(frequency_solution[key] for key in ('pre_divider', 'multiplier', 'post_divider'))
+            pre, mul, post = planned_factors
+            cycle_output = cycle_output_count(input_count, post, pre, mul)
+            if height is not None and cycle_output < height:
+                blocking.append(f'每周期预计输出 {cycle_output} 个行触发，低于取图高度 {height} 行。')
+            elif cycle_output < theoretical_height:
+                warnings.append(f'每周期预计输出 {cycle_output} 个行触发，低于理论图高 {theoretical_height} 行。')
+            elif 10 * cycle_output > 11 * theoretical_height and theoretical_height > 0:
+                warnings.append(f'每周期预计输出 {cycle_output} 个行触发，超理论图高 10%，请核对实拍比例。')
+    if s.framing_source!='legacy' and optical_fov_width<s.target_width_mm-1e-8:blocking.append('当前工作距离对应视野小于材料宽度。')
     offset_x=(s.sensor_width-width)//2 if s.centered_x else s.offset_x
     if s.centered_x:offset_x=align(offset_x,'OffsetX',False)
-    if area and (needed_w>s.sensor_width or needed_h>s.sensor_height):
-        blocking.append(f'当前全幅视野 {fov_x:.1f} × {dy*s.sensor_height:.1f} mm 不足以覆盖检测范围。')
-    elif width<needed_w or height<needed_h:
+    if area and (minimum_width>s.sensor_width or minimum_height>s.sensor_height):
+        blocking.append(f'当前全幅视野 {optical_fov_width:.1f} × {line_pitch*s.sensor_height:.1f} mm 不足以覆盖检测范围。')
+    elif width < minimum_width or (area and height < minimum_height):
         blocking.append('当前取图 ROI 不足以覆盖所需检测范围。')
     if width>s.sensor_width or offset_x<0 or offset_x+width>s.sensor_width:blocking.append('X方向视野或ROI不足，需调整镜头/实测精度/检测宽度。')
     if area and (height+s.offset_y>s.sensor_height):blocking.append('面阵Y方向视野不足或ROI越界。')
-    if margin_h and not area:warnings.append('纵向留白表示整帧预留背景；前后分配由下位机帧相位和实际图像确认，不自动控制下位机。')
-    aspect=100*(dy/dx-1)
-    if abs(aspect)>s.square_tolerance_percent:
-        text='X/Y精度差异 '+format(aspect,'.2f')+'%，编码器链不会自动反推修改。'
+    aspect = 100 * (line_pitch / horizontal_pitch - 1)
+    if abs(aspect) > s.square_tolerance_percent:
+        text = 'X/Y精度差异 ' + format(aspect, '.2f') + '%，请核对实际成像。'
         (blocking if s.require_square else warnings).append(text)
-    required=s.products_per_minute/60*lines if lines is not None else None
-    recommended=math.ceil(required*(1+s.rate_margin_percent/100)/1000)*1000 if required is not None else None
-    rate=s.line_rate_override or recommended
-    if lines is not None:
-        integer_cycle=math.isclose(lines,round(lines),abs_tol=1e-8,rel_tol=0)
-        if not integer_cycle:warnings.append('帧间总行触发数为周期平均值，边界计数/分频相位需现场核对，不因平均值非整数自动修改固定倍分频。')
-        if height>math.floor(lines+1e-8):
-            (blocking if integer_cycle else warnings).append('本帧Height超过相邻帧触发间预计可用行数；下一帧可能在本帧采满前到达，请核对帧/行节拍及忙帧处理。')
-        if s.limit_line_rate and rate<required-1e-8:blocking.append('已启用的手动行频上限低于预计外部行触发频率。')
-        if s.limit_line_rate and rate<recommended and rate>=required:warnings.append('手动行频上限满足预计触发频率，但少于能力预留建议值。')
-        if s.exposure_us>1_000_000/required:blocking.append('曝光时间超过预计外部行触发间隔；请按最高实际行频核对。')
-    elif s.kind=='area':
+
+    if area:
         if s.exposure_us>60_000_000/s.products_per_minute:blocking.append('曝光时间超过产品帧周期。')
         if cs050:
             selector=preferred_frame_selector(s.camera_model_id,'area')
@@ -370,9 +496,8 @@ def calculate(settings,limits=None):
                 blocking.append('CS050 线路反转请选择 Line0、Line1 或 Line2。')
             if s.products_per_minute/60>model['reference_fps']:
                 warnings.append(f"所需帧率超过 {model['model']} 的全幅 8 位参考值 {model['reference_fps']:.1f} fps，请按实际 ROI、像素格式和带宽核对。")
-    blur=required*dy*s.exposure_us/1_000_000 if required is not None else None
-    if cycle:blur=required*s.cycle_travel_mm/lines*s.exposure_us/1_000_000 if cycle_calibrated else None
-    entries=[node('OffsetX','int',offset_x),node('Width','int',width),node('Height','int',height)]
+    entries=[node('OffsetX','int',offset_x),node('Width','int',width)]
+    if height is not None:entries.append(node('Height','int',height))
     entries.extend([node('AcquisitionMode','enum','Continuous'),node('ExposureMode','enum','Timed',{'TriggerSelector':'LineStart'} if s.kind=='line' else {})])
     if frame_enabled and s.frame_selector=='FrameBurstStart':entries.append(node('AcquisitionBurstFrameCount','int',1,{'TriggerSelector':s.frame_selector}))
     if s.kind=='area':entries.append(node('OffsetY','int',s.offset_y))
@@ -408,8 +533,10 @@ def calculate(settings,limits=None):
             ])
         entries.append(node('AcquisitionLineRateEnable','bool',s.limit_line_rate))
         if converter:entries.extend([node('InputSource','enum',s.converter_input_source),node('SignalAlignment','enum',s.converter_alignment or s.line_edge)])
-        if converter and not cycle_pending:entries.extend([node('PreDivider','int',s.pre_divider),node('Multiplier','int',s.multiplier),node('PostDivider','int',s.post_divider)])
-        if s.limit_line_rate and rate is not None:entries.append(node('AcquisitionLineRate','int',int(rate)))
+        if converter:
+            entries.extend(node(key, 'int', value) for key, value in zip(
+                ('PreDivider', 'Multiplier', 'PostDivider'), planned_factors))
+        if s.limit_line_rate and rate > 0:entries.append(node('AcquisitionLineRate','int',int(rate)))
         context={'TriggerSelector':'LineStart'}
         entries.extend([node('TriggerSource','enum',s.line_source,context),node('TriggerActivation','enum',s.line_edge,context),node('TriggerMode','enum','On',context)])
     for enabled,line,source in ((s.output0_enabled,s.output0_line,s.output0_source),(s.output4_enabled,s.output4_line,s.output4_source)):
@@ -427,42 +554,64 @@ def calculate(settings,limits=None):
                     for key,value in (('StrobeLineDelay',s.strobe_delay_us),('StrobeLinePreDelay',s.strobe_pre_delay_us)):
                         if value>=0:entries.append(node(key,'int',value,context))
             elif not cs050:
-                if s.strobe_enable:entries.append(node('StrobeEnable','bool',True,context))
+                # In Strobe mode the checkbox is written both ways; unchecking used to leave the camera's strobe on.
+                # Output mode keeps its earlier rule (write only when checked) until a device shows otherwise.
+                if s.output_mode=='Strobe' or s.strobe_enable:entries.append(node('StrobeEnable','bool',s.strobe_enable,context))
                 if line==s.output4_line and s.output4_enabled:entries.append(node('StrobeLineDuration','int',s.strobe_duration_us,context))
     for line,inverted in sorted(s.line_inverters.items()):
         entries.append(node('LineInverter','bool',inverted,{'LineSelector':line}))
     if len({node_id(n) for n in entries})!=len(entries):raise CameraError('配置产生了重复或冲突节点。')
-    return {'schema':'vt-camera-plan/1','settings':config_dict(s),'metrics':{
-        'x_mm_per_px':dx,'y_mm_per_px':dy,'fov_width_mm':fov_x,'xy_difference_percent':aspect,
-        'target_fov_width_mm':target_fov_w,'target_fov_height_mm':target_fov_h,
-        'sensor_fov_height_mm':s.sensor_height*dy if area else None,
-        'coverage_width_mm':width*dx,'coverage_height_mm':height*dy,
-        'working_distance_mm':dx*s.focal_length_mm/(s.pixel_pitch_um/1000)+(s.focal_length_mm-s.principal_plane_offset_mm if s.optics_method=='thin_lens' else 0) if s.precision_source=='optics' or s.framing_source!='legacy' else s.working_distance_mm,
+    working_distance = s.working_distance_mm
+    if s.precision_source == 'optics' or s.framing_source != 'legacy':
+        working_distance = horizontal_pitch * s.focal_length_mm / (s.pixel_pitch_um / 1000)
+        if s.optics_method == 'thin_lens':
+            working_distance += s.focal_length_mm - s.principal_plane_offset_mm
+    lens = LENSES.get(model.get('lens_model'))
+    if lens and s.pixel_pitch_um > 0 and s.focal_length_mm == lens['focal_length_mm']:
+        # Check the farthest ROI corner relative to the sensor center, including off-center crops.
+        x = max(abs(offset_x - s.sensor_width / 2), abs(offset_x + width - s.sensor_width / 2))
+        y = max(abs(s.offset_y - s.sensor_height / 2),
+                abs(s.offset_y + height - s.sensor_height / 2)) if area else 0
+        image_circle = 2 * math.hypot(x, y) * s.pixel_pitch_um / 1000
+        if image_circle > lens['image_circle_mm']:
+            warnings.append(f"镜头像圈 {lens['image_circle_mm']:g} mm 小于当前 ROI 所需的 {image_circle:.2f} mm，请检查边缘照度。")
+        if (s.precision_source == 'optics' or s.framing_source != 'legacy') and working_distance < lens['min_distance_mm']:
+            warnings.append(f"工作距离低于镜头标称最近摄距 {lens['min_distance_mm']} mm，请检查现场对焦。")
+    plan_settings = replace(s, pre_divider=planned_factors[0], multiplier=planned_factors[1], post_divider=planned_factors[2])
+    return {'schema':'vt-camera-plan/1','settings':config_dict(plan_settings),'metrics':{
+        'x_mm_per_px':horizontal_pitch,'y_mm_per_px':line_pitch,'fov_width_mm':optical_fov_width,'xy_difference_percent':aspect,
+        'target_fov_width_mm':target_width_mm,'target_fov_height_mm':target_length_mm,
+        'sensor_fov_height_mm':s.sensor_height*line_pitch if area else None,
+        'coverage_width_mm':width*horizontal_pitch,'coverage_height_mm':height*line_pitch if height is not None else None,
+        'product_aspect_ratio': product_aspect_ratio,
+        'theoretical_image_height': theoretical_height,
+        'height_reserve_lines': theoretical_height - height if theoretical_height is not None and height is not None else None,
+        'reference_image_height': None,
+        'product_image_width_px': product_width_px,
+        'product_image_width_source': ('measured' if s.measured_product_width_px else 'optics') if not area else None,
+        'target_product_rows': s.target_length_mm / horizontal_pitch,
+        'working_distance_mm':working_distance,
         'sensor_active_width_mm':s.sensor_width*s.pixel_pitch_um/1000,
-        'optical_magnification':s.pixel_pitch_um/1000/dx if s.pixel_pitch_um>0 else None,
+        'optical_magnification':s.pixel_pitch_um/1000/horizontal_pitch if s.pixel_pitch_um>0 else None,
         'optics_method':s.optics_method if s.precision_source=='optics' else s.precision_source,
-        'frequency_solution':frequency_solution,'target_y_mm_per_px':target_dy,
-        'y_sampling_error_percent':100*(dy/target_dy-1) if cycle_calibrated or (s.kind=='line' and converter and s.auto_frequency and not cycle) else None,
-        'cycle_calibrated':cycle_calibrated,'frequency_pending':cycle_pending,
-        'input_counts_per_cycle':counts,
-        'encoder_counts_per_mm':counts/s.cycle_travel_mm if cycle_calibrated else None,
-        'material_cycle_fraction':s.target_length_mm/s.cycle_travel_mm if cycle_calibrated else None,
-        'material_encoder_counts':counts*s.target_length_mm/s.cycle_travel_mm if cycle_calibrated else None,
-        'target_cycle_line_count':s.cycle_travel_mm/target_dy if cycle_calibrated else None,
-        'cycle_idle_available':math.floor(lines+1e-8)-height if lines is not None else None,
-        'cycle_travel_for_square_mm':lines*dx if lines is not None else None,
-        'actual_y_mm_per_px':s.cycle_travel_mm/lines if cycle_calibrated else None,
-        'actual_product_height_lines':math.ceil(s.target_length_mm*lines/s.cycle_travel_mm-1e-10) if cycle_calibrated else None,
-        'horizontal_margin_percent_actual':100*(fov_x/s.target_width_mm-1),
-        'vertical_margin_percent_actual':100*(s.sensor_height*dy/s.target_length_mm-1) if area else None,
-        'effective_counts_per_product':counts,
-        'line_triggers_per_cycle':lines,'lines_per_product':lines,'required_line_rate_hz':required,'recommended_line_rate_hz':recommended,
-        'product_height_lines':product_h,'vertical_margin_lines':margin_h,'background_height_lines':max(0,height-product_h),
-        'material_width_px':material_w,'material_height_px':product_h,'material_pixel_count':material_w*product_h,
-        'average_image_line_rate_hz':s.products_per_minute/60*height,'line_y_source':s.line_y_source if s.kind=='line' else 'optical',
-        'square_pixel_product_lines':math.ceil(s.target_length_mm/dx-1e-10),'required_image_height':needed_h,
+        # Preserve the report keys used by older callers, without implying a predicted trigger rate.
+        'frequency_solution': frequency_solution, 'frequency_pending': False, 'cycle_calibrated': False,
+        'target_y_mm_per_px': line_pitch, 'y_sampling_error_percent': None,
+        'input_counts_per_cycle': input_count, 'encoder_counts_per_mm': None, 'material_cycle_fraction': None,
+        'material_encoder_counts': None, 'target_cycle_line_count': theoretical_height if converter else None,
+        'cycle_idle_available': cycle_output - height if cycle_output is not None and height is not None else None,
+        'cycle_travel_for_square_mm': None, 'actual_y_mm_per_px': None, 'actual_product_height_lines': None,
+        'horizontal_margin_percent_actual':100*(optical_fov_width/s.target_width_mm-1),
+        'vertical_margin_percent_actual':100*(s.sensor_height*line_pitch/s.target_length_mm-1) if area else None,
+        'effective_counts_per_product': input_count, 'line_triggers_per_cycle': cycle_output, 'lines_per_product': cycle_output,
+        'required_line_rate_hz': None, 'recommended_line_rate_hz': None,
+        'product_height_lines':product_rows,'vertical_margin_lines':background_rows,'background_height_lines':max(0,height-product_rows) if height is not None else None,
+        'material_width_px':product_columns,'material_height_px':product_rows,'material_pixel_count':product_columns*product_rows,
+        'average_image_line_rate_hz': s.products_per_minute / 60 * height if area else None,
+        'line_y_source': 'optical' if area else 'square',
+        'square_pixel_product_lines':math.ceil(s.target_length_mm/horizontal_pitch-1e-10),'required_image_height':minimum_height,
         'width':width,'height':height,'offset_x':offset_x,'offset_y':s.offset_y if s.kind=='area' else 0,
-        'motion_during_exposure_mm':blur,'frame_rate_hz':s.products_per_minute/60},
+        'motion_during_exposure_mm': None, 'frame_rate_hz': s.products_per_minute / 60 if area else None},
         'nodes':entries,'warnings':warnings,'blocking':blocking}
 
 
@@ -512,6 +661,8 @@ def import_mfs_text(text,current=None):
     try:
         for key,(field,convert) in mapping.items():
             if key in plain:setattr(settings,field,convert(plain[key]))
+        if settings.kind == 'line' and all(key in plain for key in ('PreDivider', 'Multiplier', 'PostDivider')):
+            settings.auto_frequency = False
         if 'OffsetX' in plain:settings.centered_x=False
         if 'AcquisitionLineRateEnable' in plain:settings.limit_line_rate=plain['AcquisitionLineRateEnable'].lower() in ('1','true')
         if 'ReverseX' in plain:settings.reverse_x=plain['ReverseX'].lower() in ('1','true')

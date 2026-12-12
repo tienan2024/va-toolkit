@@ -10,10 +10,14 @@ import signal
 import sys
 import threading
 
-from PIL import Image
+# Windows embedded Python may omit the script directory from sys.path.
+if __name__ == '__main__' and not getattr(sys, 'frozen', False):
+    source_dir = str(Path(__file__).resolve().parent)
+    if source_dir not in sys.path:
+        sys.path.insert(0, source_dir)
 
 from engine import (VERSION, Settings, SynthesisError, extract_asset, asset_dict,
-    asset_from_dict, load_image, load_recipe, generate_batch, MAX_RECIPE_BYTES, MAX_TOTAL_SAMPLES)
+    asset_from_dict, load_image, load_recipe, generate_batch, open_image_header, MAX_RECIPE_BYTES, MAX_TOTAL_SAMPLES)
 from legacy_bridge import ConversionSettings, convert_batch, engine_path, ENGINE_SHA256
 from pool import (PoolEntry, POOL_SCHEMA, MATCH_POLICY, load_pool_recipe, generate_pool_batch)
 
@@ -74,6 +78,8 @@ def parser():
     camera_write=sub.add_parser('camera-write',help='复核对比后写入相机，保存/重载UserSet1并设为默认')
     camera_write.add_argument('--comparison',required=True,help='camera-compare保存的原始对比JSON')
     camera_write.add_argument('--sdk-dir')
+    camera_write.add_argument('--no-user-set-backup',action='store_true',
+                              help='不先备份UserSet1；默认先备份，备份失败时不写入')
     inspect = sub.add_parser('inspect',help='查看图像格式、尺寸与灰度/RGB兼容性')
     inspect.add_argument('image')
     conv = sub.add_parser('convert',help='复用 VT Studio 5.0 原核心，裁切/补边，保持左上角原点')
@@ -150,7 +156,7 @@ def read_asset_document(path):
     p = Path(path)
     if p.stat().st_size > MAX_RECIPE_BYTES:
         raise SynthesisError('素材文件过大。')
-    value = json.loads(p.read_text(encoding='utf-8'))
+    value = json.loads(p.read_text(encoding='utf-8-sig'))
     if value.get('schema') != ASSET_SCHEMA:
         raise SynthesisError('不支持的素材文件版本。')
     return value
@@ -189,12 +195,13 @@ def command_schema():
             'camera-info':{'--sdk-dir':'optional installed MVS path'},
             'camera-inspect':{'--device':'transport:serial UID','--sdk-dir':'optional MVS path'},
             'camera-compare':{'--device':'UID','--config':'camera config','--output':'new comparison JSON','--sdk-dir':'optional MVS path'},
-            'camera-write':{'--comparison':'raw vt-camera-comparison/1 JSON; rechecked before writing','--sdk-dir':'optional MVS path'},
+            'camera-write':{'--comparison':'raw vt-camera-comparison/1 JSON; rechecked before writing','--sdk-dir':'optional MVS path',
+                            '--no-user-set-backup':'skip the default UserSet1 backup (made before writing; a failed backup writes nothing)'},
             'script-test': {'--config':'vt-script-product/1 JSON (optional)','--cases':'JSON input array, exclusive with --regression','--regression':'built-in product regression','--preserve-from':'existing UserScript.cs regions (optional)','runtime':'Windows .NET Framework C# compiler; executes actual C# with offline API double'},
             'convert': {'--input':'BMP/PNG folder','--output':'independent output root',
                         '--width':'integer 1..200000 px','--height':'integer 1..200000 px',
                         '--fill':['black','white'],'--recursive':'default true; --no-recursive disables',
-                        '--copy-xml':'default true; --no-copy-xml disables',
+                        '--copy-xml':'default true; keep XML and sync the VisionTrain index when applicable; --no-copy-xml disables',
                         '--allow-annotation-clip':'default false; original core annotation policy'},
             'extract-asset': {'--ng':'8-bit grayscale L or 8-bit/channel RGB path','--output':'new JSON file',
                               '--rect':'left,top,right,bottom pixels; half-open',
@@ -262,7 +269,8 @@ def execute(args, cancel):
             return data,0 if data['ready'] else 1
         data=read_camera_json(args.comparison)
         if not isinstance(data,dict) or data.get('schema')!='vt-camera-comparison/1':raise SynthesisError('需要camera-compare生成的原始对比文件。')
-        return write_camera(data,args.sdk_dir,lambda text:progress({'type':'progress','message':text})),0
+        return write_camera(data,args.sdk_dir,lambda text:progress({'type':'progress','message':text}),
+                            backup=not args.no_user_set_backup),0
     if args.command.startswith('script-'):
         from script_generator import default_config,save_script,generate_sources,variable_rows,run_cases,run_regression
         def read_small(path):
@@ -304,8 +312,12 @@ def execute(args, cancel):
                 'commands':list(command_schema()['commands'])},0
     if args.command == 'inspect':
         path = Path(args.image).expanduser().resolve()
-        with Image.open(path) as im:
-            data = {'path':str(path),'width':im.width,'height':im.height,'mode':im.mode,'format':im.format}
+        data = {'path': str(path)}
+        try:
+            with open_image_header(path) as im:
+                data.update(width=im.width, height=im.height, mode=im.mode, format=im.format)
+        except SynthesisError as exc:
+            return {**data, 'defect_input_compatible': False, 'reason': str(exc)}, 0
         try:
             effective = load_image(path)
             data['defect_input_compatible'] = True
@@ -408,7 +420,7 @@ def execute(args, cancel):
 
 def main(argv=None):
     from diagnostic_log import setup_logging,event
-    setup_logging()
+    setup_logging(source='cli')
     for stream in (sys.stdout,sys.stderr):
         if stream is not None and hasattr(stream,'reconfigure'):
             stream.reconfigure(encoding='utf-8')
@@ -428,12 +440,16 @@ def main(argv=None):
     except SystemExit as exc:
         return int(exc.code or 0)
     except Exception as exc:
-        event('cli','command_failed',command=getattr(args,'command',None),error=str(exc),error_event=True)
+        event('cli','command_failed',command=getattr(args,'command',None),error=str(exc),
+              error_event=True,capture=bool(getattr(exc,'report',None)))
         code = 2 if isinstance(exc,CLIUsageError) else 1
         envelope = {'schema':CLI_SCHEMA,'ok':False,'command':getattr(args,'command',None),
                     'exit_code':code,'error':str(exc),'error_type':type(exc).__name__}
         if getattr(exc,'run_dir',None):
             envelope['run_dir'] = exc.run_dir
+        for field in ('completed', 'total'):
+            if hasattr(exc, field):
+                envelope[field] = getattr(exc, field)
         if getattr(exc,'report',None):envelope['data']=exc.report
     finally:
         signal.signal(signal.SIGINT,old_handler)

@@ -111,7 +111,7 @@ class VTXmlTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     write_vt_xml(Path(folder)/'bad.xml','image.bmp',{'image_size':[3,3],'class_name':'x'},mask)
 
-    def test_xml_passes_original_size_and_origin_tool_without_changes(self):
+    def test_xml_conversion_preserves_regions_and_updates_image_path(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);inputs=root/'input';inputs.mkdir()
             image=inputs/'test.bmp';Image.new('L',(100,80),180).save(image)
@@ -122,4 +122,10 @@ class VTXmlTests(unittest.TestCase):
             result=convert_batch(ConversionSettings(str(inputs),str(root/'converted'),100,80))
             self.assertEqual(result['status'],'complete')
             copied=Path(result['images'][0]).with_suffix('.xml')
-            self.assertEqual(copied.read_bytes(),before)
+            original_root = ET.fromstring(before)
+            converted_root = ET.parse(copied).getroot()
+            self.assertEqual(converted_root.findtext('_ImagePath'), result['images'][0])
+            original_root.find('_ImagePath').text = result['images'][0]
+            self.assertEqual(ET.tostring(converted_root), ET.tostring(original_root))
+            self.assertEqual(xml.read_bytes(), before)
+            self.assertEqual(copied.with_name('FlawFileMenu.txt').read_bytes(), b'test.bmp;1\r\n')

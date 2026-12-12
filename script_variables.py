@@ -55,10 +55,10 @@ class VariablesPanel(QWidget):
         layout.addWidget(self.sol_controls)
         self.info=QLabel('双击变量名或说明即可编辑；类型由脚本用途确定。修改会同步到代码与离线测试。')
         self.info.setObjectName('Subtle');self.info.setWordWrap(True);self.info.setTextFormat(Qt.TextFormat.PlainText);layout.addWidget(self.info)
-        groups=QSplitter(Qt.Orientation.Vertical);groups.setChildrenCollapsible(False);groups.setHandleWidth(12)
+        self.splitter=groups=QSplitter(Qt.Orientation.Vertical);groups.setChildrenCollapsible(False);groups.setHandleWidth(8)
         self.tables={};self.groups={}
         for direction in ('输入','输出'):
-            group=QGroupBox(direction+'变量');box=QVBoxLayout(group);box.setContentsMargins(12,10,12,12)
+            group=QGroupBox(direction+'变量');box=QVBoxLayout(group);box.setContentsMargins(8,4,8,6)
             table=factory(['用途','变量名','VM 类型','说明']);table.setMinimumHeight(75)
             table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
             table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked|QAbstractItemView.EditTrigger.EditKeyPressed)
@@ -91,6 +91,8 @@ class VariablesPanel(QWidget):
                     if not editable or j not in (1,3):item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     item.setToolTip(value+('；类型由用途决定' if j==2 and editable else ''))
                     table.setItem(i,j,item)
+        self.splitter.setSizes([table.horizontalHeader().height() + 32 + max(2, table.rowCount()) *
+                                table.verticalHeader().defaultSectionSize() for table in self.tables.values()])
         self._loading=False
 
     def cell_changed(self,item):
@@ -148,23 +150,28 @@ class VariablesPanel(QWidget):
         self.status.setText('已读取 '+str(len(data['scripts']))+' 个脚本模块；未运行或保存原 SOL。')
         self.set_controls(not self.is_busy())
 
-    def mark_staged(self, targets):
+    def mark_staged(self, targets, modified=()):
+        """targets: staged (flow, module) pairs; modified: pairs holding edits that are kept but not staged."""
         scripts=(self.metadata or {}).get('scripts',[])
         flow_names={script['flow_id']:script['flow'] for script in scripts}
         module_names={script['id']:script['name']+' · ID '+script['id'] for script in scripts}
-        flows={flow for flow, _ in targets}
         selected_flow=self.flow.currentData()
-        for combo, names, staged in ((self.flow,flow_names,flows),
-                                     (self.module,module_names,{module for flow,module in targets if flow==selected_flow})):
+        for combo, names, staged, edited in (
+                (self.flow,flow_names,{flow for flow,_ in targets},{flow for flow,_ in modified}),
+                (self.module,module_names,{module for flow,module in targets if flow==selected_flow},
+                 {module for flow,module in modified if flow==selected_flow})):
             for i in range(combo.count()):
                 key=combo.itemData(i)
-                ready=key in staged
-                combo.setItemText(i, ('✓ 已暂存 · ' if ready else '') + names[key])
-                combo.setItemData(i,QColor('#23744e') if ready else None,Qt.ItemDataRole.ForegroundRole)
-                font=QFont(combo.font());font.setBold(ready)
-                combo.setItemData(i,font if ready else None,Qt.ItemDataRole.FontRole)
-            ready=combo.currentData() in staged
-            combo.setProperty('vtStaged',ready)
+                changed=key in edited
+                ready=key in staged and not changed
+                prefix='✎ 未暂存 · ' if changed else '✓ 已暂存 · ' if ready else ''
+                combo.setItemText(i, prefix + names[key])
+                color=QColor('#a4561c') if changed else QColor('#23744e') if ready else None
+                combo.setItemData(i,color,Qt.ItemDataRole.ForegroundRole)
+                font=QFont(combo.font());font.setBold(ready or changed)
+                combo.setItemData(i,font if ready or changed else None,Qt.ItemDataRole.FontRole)
+            combo.setProperty('vtStaged',combo.currentData() in staged)
+            combo.setProperty('vtModified',combo.currentData() in edited)
             combo.style().unpolish(combo);combo.style().polish(combo)
 
     def open_sol(self):

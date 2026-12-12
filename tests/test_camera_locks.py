@@ -26,7 +26,7 @@ class CameraFixedValueTests(unittest.TestCase):
     def test_fixed_distance_blocks_edit_and_changes_only_free_margin(self):
         p=self.p;wd=p.controls['working_distance_mm'];fixed=wd.value()
         self.assertEqual(wd.buttonSymbols(),QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.assertNotEqual(p.controls['ppr'].buttonSymbols(),QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.assertNotEqual(p.controls['multiplier'].buttonSymbols(),QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.pin('working_distance_mm');self.assertTrue(wd.isReadOnly())
         wd.setFocus();wd.selectAll();QTest.keyClicks(wd,'250');QTest.keyClick(wd,Qt.Key.Key_Return)
         self.assertEqual(wd.value(),fixed)
@@ -60,10 +60,9 @@ class CameraFixedValueTests(unittest.TestCase):
         for key,value in fixed.items():self.assertEqual(p.controls[key].value(),value)
         self.pin('horizontal_margin_percent');self.assertIsNotNone(p.plan,p.message.text())
         for key in ('working_distance_mm','target_width_mm'):self.assertEqual(p.controls[key].value(),fixed[key])
-        p.controls['cycle_travel_mm'].setValue(429.6875)
-        p.geometry={'limits':{key:{'min':1,'max':1,'inc':1} for key in ('PreDivider','Multiplier','PostDivider')}}
+        p.geometry={'limits':{'Height': {'min':8, 'inc':8}}}
         p.recalculate();self.assertIsNotNone(p.plan)
-        self.assertTrue(any('纵向精度' in reason for reason in p.plan['blocking']))
+        self.assertEqual(p.plan['metrics']['height'] % 8, 0)
         self.assertNotIn('固定值冲突',p.message.text())
 
     def test_camera_change_preserves_fixed_distance_and_explicit_load_resets_locks(self):

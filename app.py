@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import math
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ import uuid
 
 from PIL import Image
 from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, QSize, QThread, Signal, QUrl, QTimer
-from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QImage,
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QImage, QKeySequence, QShortcut,
                            QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QIcon)
 from shiboken6 import isValid
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
     QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QAbstractSpinBox, QMenu, QLayout)
 
 from engine import (Asset, Settings, SynthesisError, VERSION, MAX_TOTAL_SAMPLES, MAX_ROI_REGIONS, convert_color_copies, extract_asset,
-                    generate_batch, load_image, load_recipe, save_recipe, synthesize)
+                    generate_batch, load_image, open_image_header, validate_image_header,
+                    load_recipe, save_recipe, synthesize, with_retries)
 from pool import (PoolEntry, MAX_POOL_ENTRIES, choose_sample, generate_pool_batch,
                   save_pool_recipe, load_pool_recipe)
 from ui_controls import ModeStrip
@@ -321,11 +322,22 @@ class Canvas(QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
+    def cancel_draft(self):
+        """Esc drops the box being dragged or the polygon not yet closed; finished selections stay."""
+        if not self.draft and self.anchor is None:
+            return
+        self.draft, self.anchor = [], None
+        if self.points:
+            self._draw(self.points, True)
+        elif self.selection_item is not None:
+            self.scene().removeItem(self.selection_item)
+            self.selection_item = None
+
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.mode == "polygon":
             self._finish_polygon()
         elif event.key() == Qt.Key.Key_Escape:
-            self.clear_selection()
+            self.cancel_draft()
         else:
             super().keyPressEvent(event)
 
@@ -475,6 +487,9 @@ class MainWindow(QMainWindow):
         if not embedded:
             self.setMinimumSize(1060, 720)
         self.ok_paths = []
+        self.inactive_recipe_paths = []
+        self.recipe_values = {}
+        self.last_annotation_deletion = None
         self.ng_path = ""
         self.ng_image = None
         self.asset = None
@@ -491,8 +506,13 @@ class MainWindow(QMainWindow):
         self.current_ng_index = -1
         self.seed_offset = 0
         self._build()
+        for target in (self.ok_canvas, self.ng_canvas, self.ng_list, self.roi_list):
+            shortcut = QShortcut(QKeySequence.StandardKey.Undo, target)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(self.undo_annotation_deletion)
         for field in self.findChildren(QAbstractSpinBox):
             field.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.mark_saved()
         if not embedded:
             self.setStyleSheet(STYLE)
         if embedded:
@@ -529,7 +549,8 @@ class MainWindow(QMainWindow):
         self.load_btn = self.button("加载配方", self.load_current_recipe)
         header.addWidget(self.save_btn)
         header.addWidget(self.load_btn)
-        header.addWidget(self.button("使用说明", self.help))
+        if not self.embedded:
+            header.addWidget(self.button("使用说明", self.help))
         outer.addLayout(header)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         outer.addWidget(splitter, 1)
@@ -567,7 +588,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.addWidget(self.button("选择图片",self.open_ng))
         row.addWidget(self.button("选择文件夹",self.open_ng_folder))
-        row.addWidget(self.button("移除",self.remove_ng))
+        row.addWidget(self.button("移除",self.ask_remove_ng))
         g.addLayout(row)
         self.ng_list = AdaptiveImageList()
         self.ng_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
@@ -594,8 +615,8 @@ class MainWindow(QMainWindow):
         self.ng_roi_btn = self.button("在 NG 上框生成范围", self.begin_ng_roi)
         g.addWidget(self.ng_roi_btn)
         row = QHBoxLayout()
-        self.ok_roi_btn = self.button("在 OK 上追加", self.begin_ok_roi)
-        self.reset_roi_btn = self.button("恢复全图", self.reset_roi)
+        self.ok_roi_btn = self.button("在 OK 上画生成范围", self.begin_ok_roi)
+        self.reset_roi_btn = self.button("清空本张范围", self.ask_reset_roi)
         row.addWidget(self.ok_roi_btn)
         row.addWidget(self.reset_roi_btn)
         g.addLayout(row)
@@ -614,7 +635,7 @@ class MainWindow(QMainWindow):
         self.source_guide_check.setChecked(True)
         self.source_guide_check.toggled.connect(self.refresh_spatial_guides)
         g.addWidget(self.source_guide_check)
-        legend = QLabel("绿色框：允许范围；蓝色虚框：原缺陷位置。")
+        legend = QLabel("绿色框：生成范围。蓝色虚框：原缺陷位置。")
         legend.setWordWrap(True)
         legend.setObjectName("Subtle")
         g.addWidget(legend)
@@ -638,8 +659,8 @@ class MainWindow(QMainWindow):
         self.scale_min = self.decimal(0.02, 5, 0.65, 0.05)
         self.scale_max = self.decimal(0.02, 5, 1.10, 0.05)
         form.addRow("尺寸倍率", self.range_row(self.scale_min, self.scale_max))
-        self.strength_min = self.decimal(0.01, 1, 0.55, 0.05)
-        self.strength_max = self.decimal(0.01, 1, 0.95, 0.05)
+        self.strength_min = self.decimal(0.0001, 1, 0.55, 0.05)
+        self.strength_max = self.decimal(0.0001, 1, 0.95, 0.05)
         form.addRow("混合强度", self.range_row(self.strength_min, self.strength_max))
         self.rotation = self.decimal(0, 180, 12, 1)
         self.rotation.setSuffix(" °")
@@ -647,13 +668,11 @@ class MainWindow(QMainWindow):
         self.feather = self.decimal(0, 100, 6, 1)
         self.feather.setSuffix(" px")
         form.addRow("边缘羽化", self.feather)
-        self.reference = QSpinBox()
-        self.reference.setRange(1,255)
-        self.reference.setValue(190)
+        self.reference = self.decimal(0.0001, 255, 190, 1)
         self.auto_reference=QCheckBox('自动')
         self.auto_reference.setChecked(True)
         self.reference.setEnabled(False)
-        self.reference.setToolTip('手动背景参考值1～255；自动模式按NG周边估计，RGB分别估计各通道。')
+        self.reference.setToolTip('手动值大于 0 且不超过 255。自动模式按 NG 周边估计，RGB 分别估计各通道。')
         reference_row=QWidget();reference_layout=QHBoxLayout(reference_row)
         reference_layout.setContentsMargins(0,0,0,0)
         reference_layout.addWidget(self.reference,1)
@@ -708,7 +727,7 @@ class MainWindow(QMainWindow):
         self.ng_canvas.selection_color = "#72b8ed"
         self.ng_canvas.set_mode("rectangle")
         self.ok_canvas.set_mode("rectangle")
-        self._canvas_tab("OK 底图 / 允许区域", self.ok_canvas, "rectangle",
+        self._canvas_tab("OK 底图 / 生成范围", self.ok_canvas, "rectangle",
                          "右键点击标注可删除单个范围；右键拖动平移。蓝色虚框是原 NG 缺陷位置参考。")
         self._canvas_tab("NG 图 / 缺陷圈选", self.ng_canvas, "polygon",
                          "右键点击标注可删除；右键拖动平移。多边形绘制时右键单击或 Enter 收尾。")
@@ -765,14 +784,14 @@ class MainWindow(QMainWindow):
         self.output_path = QLineEdit()
         self.output_path.setPlaceholderText("选择输出文件夹，每次生成独立批次")
         output_row.addWidget(self.output_path, 1)
-        self.output_btn = self.button("选择文件夹", self.choose_output)
+        self.output_btn = self.button("选择输出文件夹", self.choose_output)
         output_row.addWidget(self.output_btn)
         export_layout.addLayout(output_row)
         action_row = QHBoxLayout()
         self.export_info = QLabel("图像 / VT XML / 掩膜 / JSON")
         self.export_info.setObjectName("Subtle")
         action_row.addWidget(self.export_info, 1)
-        self.cancel_btn = self.button("取消生成", self.cancel)
+        self.cancel_btn = self.button("停止", self.cancel)
         self.cancel_btn.setEnabled(False)
         self.export_btn = self.button("批量生成", self.export, primary=True)
         action_row.addWidget(self.cancel_btn)
@@ -789,6 +808,8 @@ class MainWindow(QMainWindow):
         self.message = QLabel("请导入 OK 底图，选择 NG 素材并圈选缺陷。")
         self.message.setObjectName("Message")
         self.message.setWordWrap(True)
+        self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.message.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         right.addWidget(self.message)
         right.addStretch(1)
         splitter.addWidget(workspace)
@@ -797,6 +818,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"v{VERSION}  |  灰度 / RGB  |  VT 缺陷多边形 XML、PNG 掩膜与 JSON")
         for control in (self.scale_min, self.scale_max, self.strength_min, self.strength_max,
                         self.rotation, self.feather, self.reference, self.seed):
+            control.valueChanged.connect(lambda _, widget=control: self.recipe_values.pop(widget, None))
             control.valueChanged.connect(self.invalidate_preview)
         self.method.currentIndexChanged.connect(self.invalidate_preview)
         self.class_name.textChanged.connect(self.invalidate_preview)
@@ -834,13 +856,13 @@ class MainWindow(QMainWindow):
             picker.currentIndexChanged.connect(lambda _:self.set_preview_mode(picker.currentData()))
         row.addWidget(picker,1)
         if canvas!=self.preview_canvas:
-            row.addWidget(self.button("清除" if canvas == self.ng_canvas else "清空范围", lambda: canvas.clear_selection()))
+            row.addWidget(self.button("清除" if canvas == self.ng_canvas else "清空范围", lambda: self.ask_clear_canvas(canvas)))
         row.addStretch()
-        zoom = QLabel("适应窗口")
+        zoom = QLabel("100%")
         zoom.setObjectName("Subtle")
         row.addWidget(zoom)
         canvas.zoom_changed.connect(zoom.setText)
-        fit=self.button("适应",canvas.fit_image)
+        fit=self.button("适应窗口",canvas.fit_image)
         fit.setToolTip('适应窗口显示完整图像')
         row.addWidget(fit)
         layout.addLayout(row)
@@ -891,8 +913,8 @@ class MainWindow(QMainWindow):
     @staticmethod
     def decimal(low, high, value, step):
         s = QDoubleSpinBox()
+        s.setDecimals(4)
         s.setRange(low, high)
-        s.setDecimals(2)
         s.setSingleStep(step)
         s.setValue(value)
         return s
@@ -930,7 +952,7 @@ class MainWindow(QMainWindow):
 
     def color_conversion_button(self, *, is_ng):
         button = QPushButton("转换颜色格式")
-        button.setToolTip("转换所选图片并保存 BMP 副本，列表自动改用副本。")
+        button.setToolTip("转换所选图片并保存 BMP 副本，同时同步已有 XML 和 VT 标注索引。")
         menu = QMenu(button)
         if is_ng:
             menu.addAction("跟随当前 OK 底图", lambda: self.convert_selected_colors(True))
@@ -1000,7 +1022,8 @@ class MainWindow(QMainWindow):
             if os.path.normcase(p) in existing:
                 continue
             try:
-                load_image(p)
+                with open_image_header(p) as header:
+                    validate_image_header(header)
                 self.ok_paths.append(p)
                 existing.add(os.path.normcase(p))
                 self.ok_list.addItem(Path(p).name)
@@ -1109,7 +1132,8 @@ class MainWindow(QMainWindow):
             try:
                 if len(self.ng_documents)>=MAX_POOL_ENTRIES:
                     raise SynthesisError(f'每池最多{MAX_POOL_ENTRIES}张NG，请分池处理。')
-                load_image(path)
+                with open_image_header(path) as header:
+                    validate_image_header(header)
                 last=len(self.ng_documents)
                 self.ng_documents.append(NGDocument(path))
                 self.ng_list.addItem(Path(path).name)
@@ -1162,6 +1186,89 @@ class MainWindow(QMainWindow):
         self.invalidate_preview();self.refresh_spatial_guides()
         if warning:
             self.notify('当前NG原图不可用：'+warning,True)
+
+    def confirm(self, title, text, accept):
+        """Warning before discarding circled work; Enter and Esc both answer 取消."""
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text, QMessageBox.StandardButton.NoButton, self)
+        yes = box.addButton(accept, QMessageBox.ButtonRole.AcceptRole)
+        no = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def _ng_name(self):
+        if 0 <= self.current_ng_index < len(self.ng_documents):
+            return Path(self.ng_documents[self.current_ng_index].path).name
+        return "当前 NG"
+
+    def ask_clear_canvas(self, canvas):
+        """「清除」 on the NG canvas and 「清空范围」 on the OK canvas discard saved work, so ask first."""
+        if self.is_busy():
+            return
+        ranges = len(self.roi_regions())
+        if canvas == self.ng_canvas and self.ng_selection_kind != 'roi':
+            if self.asset is not None and not self.confirm(
+                    "清除缺陷素材", f"清除「{self._ng_name()}」圈选的缺陷素材？生成范围保留，清除后需要重新圈选。", "清除素材"):
+                return
+        elif ranges and not self.confirm(
+                "清空生成范围", f"清空「{self._ng_name()}」的 {ranges} 个生成范围，恢复为全图？", "清空范围"):
+            return
+        self.delete_with_undo(canvas.clear_selection)
+
+    def ask_reset_roi(self):
+        if self.is_busy():
+            return
+        ranges = len(self.roi_regions())
+        if ranges and not self.confirm(
+                "恢复全图", f"清空「{self._ng_name()}」的 {ranges} 个生成范围，恢复为全图？", "恢复全图"):
+            return
+        self.delete_with_undo(self.reset_roi)
+
+    def ask_remove_ng(self):
+        if self.is_busy():
+            return
+        self._stash_ng()
+        rows = [self.ng_list.row(item) for item in self.ng_list.selectedItems()]
+        docs = [self.ng_documents[row] for row in rows if 0 <= row < len(self.ng_documents)]
+        worked = [d for d in docs if d.asset is not None or d.rois or tuple(d.roi) != (0, 0, 1, 1)]
+        if worked and not self.confirm(
+                "移除 NG", f"移除选中的 {len(docs)} 张 NG？其中 {len(worked)} 张已圈选素材或设置了生成范围，"
+                "移除后这些圈选和范围会一起删除。", "移除"):
+            return
+        self.delete_with_undo(self.remove_ng)
+
+    def annotation_state(self):
+        self._stash_ng()
+        return tuple((doc.entry_id, id(doc.asset), doc.roi, doc.rois) for doc in self.ng_documents)
+
+    def delete_with_undo(self, action):
+        before = self.annotation_state()
+        documents = [replace(doc) for doc in self.ng_documents]
+        selected = self.current_ng_index
+        action()
+        after = self.annotation_state()
+        if before != after:
+            self.last_annotation_deletion = after, documents, selected
+
+    def undo_annotation_deletion(self):
+        if self.is_busy() or self.last_annotation_deletion is None:
+            return
+        state, documents, selected = self.last_annotation_deletion
+        self.last_annotation_deletion = None
+        if self.annotation_state() != state:
+            self.notify('标注已继续编辑，无法撤销上次删除。')
+            return
+        self.current_ng_index = -1
+        self.ng_documents = documents
+        self.ng_list.blockSignals(True)
+        self.ng_list.clear()
+        self.ng_list.addItems([Path(doc.path).name for doc in documents])
+        self.ng_list.setCurrentRow(max(0, selected))
+        self.ng_list.blockSignals(False)
+        self.show_ng(max(0, selected))
+        self.invalidate_preview()
+        self.notify('已恢复上次删除的素材或生成范围。')
 
     def remove_ng(self):
         if self.is_busy():
@@ -1328,7 +1435,7 @@ class MainWindow(QMainWindow):
         self._stash_ng()
         self.refresh_spatial_guides()
         self.invalidate_preview()
-        self.notify(f"已保存{len(regions)}个允许范围。可继续拖动添加；生成时选择一个可放入完整缺陷的框。")
+        self.notify(f"已保存 {len(regions)} 个生成范围。可继续拖动添加。")
 
     def set_roi(self, points):
         if not points:
@@ -1347,7 +1454,7 @@ class MainWindow(QMainWindow):
             self.ng_canvas.set_selection([])
         self.refresh_spatial_guides()
         self.invalidate_preview()
-        self.notify("允许范围已恢复为全图，缺陷素材保持不变。")
+        self.notify("生成范围已恢复为全图。")
 
     def roi_regions(self):
         return list(self.rois) if self.rois else ([] if tuple(self.roi)==(0,0,1,1) else [tuple(self.roi)])
@@ -1367,15 +1474,18 @@ class MainWindow(QMainWindow):
         regions=self.roi_regions();index=self.roi_list.currentRow()
         if not 0<=index<len(regions):
             return
-        regions.pop(index);self._replace_regions(regions)
+        regions.pop(index);self.delete_with_undo(lambda: self._replace_regions(regions))
 
     def delete_canvas_annotation(self, key):
         if self.is_busy():
             return
+        self.delete_with_undo(lambda: self._delete_canvas_annotation(key))
+
+    def _delete_canvas_annotation(self, key):
         if key == 'asset':
             self.ng_canvas.set_selection([])
             self.set_asset([])
-            self.notify('已删除缺陷轮廓，生成范围保持不变。请重新圈选缺陷后生成。')
+            self.notify('已删除缺陷轮廓，可按 Ctrl+Z 恢复。')
         elif key.startswith('roi-'):
             index = int(key[4:])
             regions = self.roi_regions()
@@ -1383,7 +1493,7 @@ class MainWindow(QMainWindow):
                 regions.pop(index)
                 self.selected_roi_index = min(index, len(regions)-1)
                 self._replace_regions(regions)
-                self.notify('已删除该生成范围。' if regions else '已删除最后一个生成范围，允许范围恢复为全图。')
+                self.notify('已删除该生成范围。' if regions else '已删除最后一个生成范围，现使用全图。')
 
     def _replace_regions(self,regions):
         self.rois=regions
@@ -1453,9 +1563,12 @@ class MainWindow(QMainWindow):
         self.roi_info.setText(text.replace('当前：','当前NG：',1))
 
     def settings(self):
-        s = Settings(mode=self.method.currentData(), scale_min=self.scale_min.value(), scale_max=self.scale_max.value(),
-            strength_min=self.strength_min.value(), strength_max=self.strength_max.value(),
-            rotation=self.rotation.value(), feather=self.feather.value(), reference_gray=0 if self.auto_reference.isChecked() else self.reference.value(),
+        def value(widget):
+            return self.recipe_values.get(widget, widget.value())
+
+        s = Settings(mode=self.method.currentData(), scale_min=value(self.scale_min), scale_max=value(self.scale_max),
+            strength_min=value(self.strength_min), strength_max=value(self.strength_max),
+            rotation=value(self.rotation), feather=value(self.feather), reference_gray=0 if self.auto_reference.isChecked() else value(self.reference),
             samples_per_ok=self.samples.value(), seed=self.seed.value(), class_name=self.class_name.text(), roi=self.roi,
             total_samples=self.batch_total.value() if self.quantity_mode.currentData()=='total' else 0,rois=tuple(self.rois),
             export_vt_xml=self.vt_xml_check.isChecked())
@@ -1522,6 +1635,8 @@ class MainWindow(QMainWindow):
         if getattr(error, "run_dir", None):
             self.last_run = error.run_dir
             self.export_info.setText(f"生成失败 · 已完成 {error.completed} / {error.total} 张")
+            if (Path(error.run_dir)/"recipe.json").is_file():
+                self.mark_saved()  # The run folder keeps the recipe written before the failure.
         else:
             self.export_info.setText("处理未完成，请查看下方提示")
         self.notify(str(error), True)
@@ -1538,7 +1653,9 @@ class MainWindow(QMainWindow):
             sample_seed = settings.seed+self.seed_offset
             base = self.ok_canvas.image.copy()
             self.notify("正在生成原尺寸预览…")
-            self._start(lambda worker: choose_sample(base,entries,settings,sample_seed,worker.isInterruptionRequested), self.on_preview)
+            # Same retry rule as the batch, so the preview for a seed is the image that batch sample gets.
+            self._start(lambda worker: with_retries(
+                lambda seed: choose_sample(base,entries,settings,seed,worker.isInterruptionRequested),sample_seed), self.on_preview)
         except Exception as exc:
             self.notify(str(exc), True)
 
@@ -1556,7 +1673,8 @@ class MainWindow(QMainWindow):
         self.preview_canvas.set_guide('roi',record['allowed_roi_xyxy'],'#39dbc4',False)
         self.refresh_spatial_guides()
         self.refresh_overlay()
-        self.preview_info.setText(f"{image.width} × {image.height} · 种子 {record['seed']}")
+        retried = f"（种子 {record['sample_seed']} 放不下，第 {record['seed_retries']} 次换用备用种子）" if record.get('seed_retries') else ""
+        self.preview_info.setText(f"{image.width} × {image.height} · 种子 {record['seed']}{retried}")
         donor=record.get('pool_entry_name','当前素材')
         self.preview_info.setToolTip(f"NG来源：{donor}")
         self.notify(f"预览完成：NG「{donor[:24]}」，修改 {record['changed_pixel_count']:,} 像素。请检查后再批量导出。")
@@ -1609,7 +1727,12 @@ class MainWindow(QMainWindow):
         state = "已取消" if summary["status"] == "cancelled" else "生成完成"
         self.export_info.setText(f"{state} · {done} / {total} 张")
         self.message.setToolTip(self.last_run or "")
-        self.notify(f"{state}。完成 {done}/{total} 张；每张包含 BMP、掩膜和通用 JSON。" + ("点击「打开结果」查看。" if summary.get("run_dir") else ""))
+        retried = summary.get("retried_samples", 0)
+        self.notify(f"{state}。完成 {done}/{total} 张；每张包含 BMP、掩膜和通用 JSON。"
+                    + (f"其中 {retried} 张在原种子下放不进范围，已换用备用种子。" if retried else "")
+                    + ("点击「打开结果」查看。" if summary.get("run_dir") else ""))
+        if summary.get("run_dir") and (Path(summary["run_dir"])/"recipe.json").is_file():
+            self.mark_saved()  # The run folder keeps recipe.json with these assets and settings.
 
     def cancel(self):
         if self.worker:
@@ -1638,20 +1761,57 @@ class MainWindow(QMainWindow):
 
     def save_recipe_to(self, path):
         entries=self.ready_entries()
-        save_pool_recipe(path,entries,self.settings(),self.ok_paths,
+        paths = list(self.ok_paths)
+        active = {os.path.normcase(str(Path(p).resolve())) for p in paths}
+        for index, original in self.inactive_recipe_paths:
+            if os.path.normcase(str(Path(original).resolve())) not in active:
+                paths.insert(index, original)
+        save_pool_recipe(path,entries,self.settings(),paths,
                          [{'path':d.path,'id':d.entry_id,'roi':list(d.roi),'rois':[list(r) for r in d.rois]} for d in self.ng_documents if d.asset is None])
+        self.mark_saved()
+
+    def work_state(self):
+        """The circled work a recipe keeps: NG assets with their ranges, and the parameters."""
+        self._stash_ng()
+        full=(0.,0.,1.,1.)
+        docs=tuple((d.path,d.asset,tuple(d.roi),tuple(tuple(r) for r in d.rois)) for d in self.ng_documents
+                   if d.asset is not None or d.rois or tuple(d.roi)!=full)
+        try:
+            settings=self.settings()
+        except Exception:
+            settings=None
+        return docs,settings
+
+    def mark_saved(self):
+        self.saved_work=self.work_state()
+
+    def has_unsaved_work(self):
+        """Circled assets, ranges or parameters changed since the last recipe save, recipe load or batch export."""
+        docs,settings=self.work_state()
+        if not docs:
+            return False
+        old_docs,old_settings=self.saved_work
+        return (settings!=old_settings or len(docs)!=len(old_docs) or
+                any(a[0]!=b[0] or a[1] is not b[1] or a[2:]!=b[2:] for a,b in zip(docs,old_docs)))
 
     def load_current_recipe(self):
         if self.is_busy():
             return
         path, _ = QFileDialog.getOpenFileName(self, "加载配方", "", "配方文件 (*.json)")
-        if path:
-            self.apply_recipe(path)
+        if not path:
+            return
+        self._stash_ng()
+        circled=sum(d.asset is not None for d in self.ng_documents)
+        if (circled or self.ok_paths) and not self.confirm(
+                '加载配方',f'加载配方会替换当前的 {len(self.ok_paths)} 张 OK、{len(self.ng_documents)} 张 NG'
+                f'（其中 {circled} 张已圈选）和合成参数。没有保存到配方的圈选和范围会丢失。','加载并替换'):
+            return
+        self.apply_recipe(path)
 
     def apply_recipe(self, path):
         try:
             entries, s, paths, pending = load_pool_recipe(path)
-            missing = [p for p in paths if not Path(p).is_file()]
+            self.last_annotation_deletion = None
             self.current_ng_index=-1
             self.ng_documents=[]
             self.asset=None
@@ -1676,16 +1836,23 @@ class MainWindow(QMainWindow):
             self.ok_canvas.set_empty("请导入真实 OK 底图，查看配方的生成范围。")
             self.ok_info.setText("请导入真实 OK 底图。")
             self.add_ok([p for p in paths if Path(p).is_file()])
+            active = {os.path.normcase(str(Path(p).resolve())) for p in self.ok_paths}
+            self.inactive_recipe_paths = [(i, p) for i, p in enumerate(paths)
+                if os.path.normcase(str(Path(p).resolve())) not in active]
             self.ng_list.setCurrentRow(0)
             self._update_pool_labels()
             self.method.setCurrentIndex(self.method.findData(s.mode))
+            self.recipe_values.clear()
             for widget, value in [(self.scale_min, s.scale_min), (self.scale_max, s.scale_max),
                     (self.strength_min, s.strength_min), (self.strength_max, s.strength_max),
                     (self.rotation, s.rotation), (self.feather, s.feather),
                     (self.samples, s.samples_per_ok), (self.seed, s.seed)]:
                 widget.setValue(value)
+                if isinstance(widget, QDoubleSpinBox):
+                    self.recipe_values[widget] = value
             if s.reference_gray:
-                self.reference.setValue(round(s.reference_gray))
+                self.reference.setValue(s.reference_gray)
+                self.recipe_values[self.reference] = s.reference_gray
             self.auto_reference.setChecked(s.reference_gray==0)
             self.reference.setEnabled(s.reference_gray!=0)
             self.class_name.setText(s.class_name)
@@ -1695,7 +1862,9 @@ class MainWindow(QMainWindow):
             self.refresh_quantity_plan()
             self.tabs.setCurrentIndex(1)
             self.invalidate_preview()
-            self.notify(f"配方已加载，缺陷素材已恢复。{len(missing)} 张底图路径失效，请重新导入。" if missing else "配方已加载。可直接预览，或重新打开 NG 图更换素材。")
+            self.mark_saved()
+            missing = len(self.inactive_recipe_paths)
+            self.notify(f"配方已加载。{missing} 张底图不可用，原路径仍保留在配方中。" if missing else "配方已加载。可直接预览，或重新打开 NG 图更换素材。")
         except Exception as exc:
             self.notify(f"配方加载失败：{exc}", True)
 
@@ -1708,7 +1877,8 @@ class MainWindow(QMainWindow):
             "OK 与 NG 素材颜色模式须一致。选中图片后可点击「转换颜色格式」；NG 可跟随当前 OK 底图。\n"
             "绿色框限制整个缺陷；蓝色虚框参考原 NG 位置。可在 OK 上微调，过小范围会拒绝生成。\n"
             "生成时从已圈选NG中按颜色模式、范围和尺寸匹配随机选用；未圈选项不参与。\n"
-            "滚轮缩放，右键按住拖动平移。多边形按 Enter 或右键单击完成，Esc 清除。\n"
+            "滚轮缩放，右键按住拖动平移。多边形按 Enter 或右键单击完成，Esc 取消正在画的框或多边形。\n"
+            "清除素材、清空范围、恢复全图、移除已圈选的 NG 和加载配方前会先确认。\n"
             "保存配方可保留素材和参数。原图不会被覆盖。\n\n"
             "VT XML使用本机VisionTrain的原生多边形结构，沿实际变化像素轮廓标注，保留空洞和分离区域。"
             "PNG掩膜保留精细像素范围，JSON记录来源与参数。请按源OK图分组划分数据。")
@@ -1739,6 +1909,7 @@ def main():
     from toolbox import ToolboxWindow
     window = ToolboxWindow()
     window.show()
+    QTimer.singleShot(1800, window.updates.check)
     if args.recipe:
         window.select_page(1)
         QTimer.singleShot(0, lambda: window.defect.apply_recipe(args.recipe))

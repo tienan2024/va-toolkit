@@ -21,6 +21,7 @@ class AnnotationReceiver(QObject):
     paired = Signal(str)
     status = Signal(dict)
     event = Signal(str)
+    calibration = Signal(dict)
     stopped = Signal(str)
 
     def __init__(self, executable, parent=None):
@@ -36,6 +37,7 @@ class AnnotationReceiver(QObject):
         self.deadline.timeout.connect(self.startup_timeout)
         self.failure = ''
         self.ready = False
+        self.elevated = False
         self.waiting_for_status = False
 
     def start(self):
@@ -62,7 +64,7 @@ class AnnotationReceiver(QObject):
             try:
                 self.process.stdin.write((command + '\n').encode('ascii'))
                 self.process.stdin.flush()
-            except OSError:
+            except (OSError, UnicodeError):
                 pass  # Process exit is reported through the output reader.
 
     def request_status(self):
@@ -84,6 +86,7 @@ class AnnotationReceiver(QObject):
             if kind == 'ready':
                 self.deadline.stop()
                 self.ready = True
+                self.elevated = bool(item.get('elevated'))
                 self.poll.start()
                 self.request_status()
                 self.paired.emit(item['code'])
@@ -92,6 +95,8 @@ class AnnotationReceiver(QObject):
             elif kind == 'state':
                 self.waiting_for_status = False
                 self.status.emit(item)
+            elif kind == 'calibration':
+                self.calibration.emit(item)
             elif kind == 'error':
                 self.failure = item['message']
 

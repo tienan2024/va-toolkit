@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from dataclasses import replace
 
 import numpy as np
@@ -10,7 +11,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from engine import (Asset, Settings, SynthesisError, extract_asset, generate_batch,
-                    load_gray, load_recipe, save_recipe, synthesize)
+                    load_gray, load_recipe, save_recipe, synthesize, with_retries)
 
 
 class EngineTests(unittest.TestCase):
@@ -30,6 +31,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(out.tobytes(), out2.tobytes())
         self.assertEqual(mask.tobytes(), mask2.tobytes())
         self.assertEqual(info, info2)
+
         changed = np.asarray(out) != np.asarray(self.base)
         np.testing.assert_array_equal(np.asarray(mask) == 255, changed)
         self.assertTrue(changed.any())
@@ -42,6 +44,19 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(out.size, self.base.size)
         self.assertEqual(out.mode, "L")
 
+    def test_recipe_accepts_bom_and_preserves_old_file_if_replacement_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'recipe.json'
+            save_recipe(path, self.asset, self.settings, ['missing.bmp'])
+            saved = b'\xef\xbb\xbf' + path.read_bytes()
+            path.write_bytes(saved)
+            self.assertEqual(load_recipe(path)[2], ['missing.bmp'])
+            with patch.object(Path, 'replace', side_effect=OSError('simulated replace failure')):
+                with self.assertRaises(OSError):
+                    save_recipe(path, self.asset, self.settings, ['other.bmp'])
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertFalse(list(Path(folder).glob('*.tmp')))
+
     def test_darken_never_brightens_and_source_not_mutated(self):
         source_bytes = self.base.tobytes()
         donor_bytes = self.asset.pixels.tobytes()
@@ -49,6 +64,32 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(np.all(np.asarray(result) <= np.asarray(self.base)))
         self.assertEqual(source_bytes, self.base.tobytes())
         self.assertEqual(donor_bytes, self.asset.pixels.tobytes())
+
+    def test_unlucky_sample_uses_derived_seeds_instead_of_ending_the_batch(self):
+        # A 12 px donor in a 13 px range at scale 1–5 fits one draw in 32, so about one sample seed in twelve
+        # places nothing in its 80 draws. Before 7.21.0 that ended the batch: seed 1 stopped at 44/60 every time.
+        base=Image.new('L',(100,100),180)
+        asset=Asset(Image.new('L',(12,12),40),Image.new('L',(12,12),255),190,{})
+        settings=Settings(scale_min=1,scale_max=5,rotation=0,feather=0,seed=1,total_samples=60,roi=(0,0,.13,.13),export_vt_xml=False)
+        with tempfile.TemporaryDirectory() as folder:
+            ok=Path(folder)/'ok.bmp';base.save(ok)
+            runs=[generate_batch([str(ok)],asset,settings,str(Path(folder)/name)) for name in ('a','b')]
+            self.assertEqual([(r['status'],r['completed']) for r in runs],[('complete',60)]*2)
+            records,again=[[json.loads(s) for s in (Path(r['run_dir'])/'manifest.jsonl').read_text(encoding='utf-8').splitlines()] for r in runs]
+            self.assertEqual([(r['seed'],r['placement_xyxy']) for r in records],[(r['seed'],r['placement_xyxy']) for r in again])
+            retried=[(i,r) for i,r in enumerate(records) if 'seed_retries' in r]
+            self.assertTrue(retried);self.assertEqual(runs[0]['retried_samples'],len(retried))
+            for index,record in retried:
+                self.assertEqual(record['sample_seed'],settings.seed+index);self.assertNotEqual(record['seed'],record['sample_seed'])
+                self.assertEqual(synthesize(base,asset,settings,record['seed'])[2]['placement_xyxy'],record['placement_xyxy'])
+            plain=next(r for r in records if 'seed_retries' not in r)
+            self.assertNotIn('sample_seed',plain)
+        tried=[]
+        def never_fits(seed):
+            tried.append(seed);return synthesize(base,asset,replace(settings,scale_min=2,scale_max=5),seed)
+        with self.assertRaisesRegex(SynthesisError,'放不进'):  # A donor that never fits still fails with the same message.
+            with_retries(never_fits,1)
+        self.assertEqual(len(set(tried)),5);self.assertEqual(tried[0],1)
 
     def test_polygon_and_feather_stay_in_support(self):
         asset = extract_asset(self.ng, [(30, 30), (70, 30), (50, 70)])
@@ -77,7 +118,7 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(SynthesisError, '放不进'):
             synthesize(self.base, self.asset, replace(self.settings, scale_min=5, scale_max=5), 1)
         asset = Asset(Image.new('L', (20, 20), 255), Image.new('L', (20, 20), 255), 180, {})
-        with self.assertRaisesRegex(SynthesisError, '有效像素变化'):
+        with self.assertRaisesRegex(SynthesisError, '素材像素未低于背景参考值'):
             synthesize(self.base, asset, self.settings, 1)
 
     def test_grayscale_bmp_header_and_rgb_rejection(self):

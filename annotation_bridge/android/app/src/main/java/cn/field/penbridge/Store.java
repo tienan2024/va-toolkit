@@ -26,6 +26,15 @@ final class Store {
     static String lastKeyId = "";
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("penbridge", Context.MODE_PRIVATE); }
+    /** Stores the pairing code; returns true when it changed. usb marks codes delivered by the toolbox. */
+    static boolean saveToken(Context c, String token, boolean usb) {
+        SharedPreferences p = prefs(c);
+        boolean changed = !token.equals(p.getString("token", ""));
+        p.edit().putString("token", token).putBoolean("token_usb", usb).putLong("token_at", System.currentTimeMillis()).commit();
+        return changed;
+    }
+    static boolean tokenFromUsb(Context c) { return prefs(c).getBoolean("token_usb", false); }
+    static long tokenTime(Context c) { return prefs(c).getLong("token_at", 0); }
     static synchronized void log(String message) {
         LOG.addLast(new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date()) + "  " + message);
         while (LOG.size() > 160) LOG.removeFirst();
@@ -33,7 +42,7 @@ final class Store {
     static synchronized String logs() { StringBuilder b = new StringBuilder(); for (String s : LOG) b.append(s).append('\n'); return b.toString(); }
     static synchronized void clear() { LOG.clear(); foregroundKeys = 0; backgroundKeys = 0; }
     static String report(Context c) {
-        StringBuilder b = new StringBuilder("标注助手 0.5.0 检测报告\n");
+        StringBuilder b = new StringBuilder("标注助手 " + BuildConfig.VERSION_NAME + " 检测报告\n");
         b.append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" Android ").append(Build.VERSION.RELEASE).append('\n');
         b.append("前台非文字按键: ").append(foregroundKeys).append(" 后台非文字按键: ").append(backgroundKeys).append('\n');
         for (int i=0; i<NAMES.length; i++) b.append(NAMES[i]).append(": ").append(prefs(c).contains("map"+i) ? "已学习" : "未学习").append('\n');

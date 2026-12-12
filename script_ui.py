@@ -67,6 +67,9 @@ class ScriptPage(QWidget):
     def __init__(self):
         super().__init__();self.worker=None;self.previous=None;self.sources={};self.config=None;self._loading=False;self.ports={};self.variable_notes={};self._apply_password=None
         self.staged={};self.shared_classification={};self.active_target=None;self.target_base=None;self.ngtype_source=None
+        # drafts: edits a module had when the user switched away without staging, restored on return.
+        # baselines: what each module showed when it was loaded, staged or applied, to tell edits apart.
+        self.drafts={};self.baselines={}
         root=QVBoxLayout(self);root.setContentsMargins(0,0,0,0);root.setSpacing(10)
         split=QSplitter(Qt.Orientation.Horizontal);root.addWidget(split,1)
         self.config_panel=QWidget();left=QVBoxLayout(self.config_panel);left.setContentsMargins(4,0,12,4);left.setSpacing(10)
@@ -103,7 +106,7 @@ class ScriptPage(QWidget):
         self.copy_button=self.button('复制脚本',self.copy_code,toolbar)
         self.stage_button=self.button('暂存',self.stage_module,toolbar)
         self.stage_button.setEnabled(False)
-        self.stage_button.setToolTip('暂存当前模块的配置和代码，切回时恢复。仅在本次运行有效。')
+        self.stage_button.setToolTip('把当前模块的配置和代码标为已暂存。切换模块时，没暂存的修改也会保留，切回时恢复；两者都只在本次运行有效。')
         right_layout.addLayout(toolbar)
         self.tabs=QTabWidget();right_layout.addWidget(self.tabs,1);self.code_views=[]
         for filename in ('脚本代码',):
@@ -194,7 +197,46 @@ class ScriptPage(QWidget):
         self.fill(self.aliases,[[{'contains':'包含','exact':'等于'}[r['match']],r['value'],r['type']] for r in c['aliases']])
         self.previous=previous;self.ngtype_source=ngtype_source;self._loading=False;self.refresh()
 
+    def form_state(self):
+        """The rule panel as typed, valid or not, so leaving a module never discards it."""
+        signals=tuple((self.text(self.signals,i,0),self.target_value(self.signals,i,1)) for i in range(self.signals.rowCount()))
+        aliases=tuple((self.text(self.aliases,i,0),self.text(self.aliases,i,1),self.target_value(self.aliases,i,2))
+                      for i in range(self.aliases.rowCount()))
+        return (self.product.text(),self.use_ai.isChecked(),self.ngtype_text.text(),signals,aliases,
+                tuple(sorted(self.ports.items())),tuple(sorted(self.variable_notes.items())),self.previous,self.ngtype_source)
+
+    def restore_form(self,state):
+        product,use_ai,ngtype,signals,aliases,ports,notes,previous,source=state
+        self._loading=True
+        self.ports=dict(ports);self.variable_notes=dict(notes)
+        self.product.setText(product);self.use_ai.setChecked(use_ai);self.ngtype_text.setText(ngtype)
+        self.signals.clearContents();self.aliases.clearContents()
+        self.fill(self.signals,signals);self.fill(self.aliases,aliases)
+        self.previous=previous;self.ngtype_source=source;self._loading=False
+        return self.refresh()
+
+    def active_modified(self):
+        key=self.active_target
+        return key is not None and key in self.baselines and self.form_state()!=self.baselines[key]
+
+    def keep_draft(self,key):
+        if key not in self.baselines:return
+        state=self.form_state()
+        if state!=self.baselines[key]:self.drafts[key]=state
+        else:self.drafts.pop(key,None)
+
+    def unsaved_modules(self):
+        """Modules whose staged or edited rules exist only in this session (not yet applied to a SOL)."""
+        keys=set(self.staged)|set(self.drafts)
+        if self.active_modified():keys.add(self.active_target)
+        return len(keys)
+
     def refresh(self):
+        config=self._refresh()
+        if self.active_target in self.baselines:self.update_stage_markers()
+        return config
+
+    def _refresh(self):
         self.timer.stop()
         try:
             types=parse_ngtype(self.ngtype_text.text())
@@ -406,18 +448,31 @@ class ScriptPage(QWidget):
                     self.target_base=(self.read_config(),self.previous,self.ngtype_source)
                 except ScriptError:
                     self.target_base=(default_config(),None,None)
+            else:
+                self.keep_draft(self.active_target)
             self.active_target=key
             if key:
-                draft=self.staged.get(key)
-                self.load_config(*(draft or self.target_base))
-                if draft:
-                    self.runtime_types.setText('-'.join(draft[0]['types']))
-                    self.notify('已恢复 '+module['flow']+' / '+module['name']+' 的暂存。')
+                kept=self.drafts.get(key)
+                if kept is not None:
+                    restored='已恢复 '+module['flow']+' / '+module['name']+' 未暂存的修改。'
+                    if self.restore_form(kept) is None:
+                        self.notify(restored+'配置还不完整，补齐后再暂存或应用。',True)
+                    else:
+                        self.notify(restored)
+                else:
+                    staged=self.staged.get(key)
+                    self.load_config(*(staged or self.target_base))
+                    self.baselines[key]=self.form_state()
+                    if staged:
+                        self.runtime_types.setText('-'.join(staged[0]['types']))
+                        self.notify('已恢复 '+module['flow']+' / '+module['name']+' 的暂存。')
         self.update_stage_markers()
 
     def update_stage_markers(self):
         path=self.variables.solution_key((self.variables.metadata or {}).get('path',''))
-        self.variables.mark_staged({(flow,module) for source,flow,module in self.staged if source==path})
+        modified={(flow,module) for source,flow,module in self.drafts if source==path and (source,flow,module)!=self.active_target}
+        if self.active_target and self.active_target[0]==path and self.active_modified():modified.add(self.active_target[1:])
+        self.variables.mark_staged({(flow,module) for source,flow,module in self.staged if source==path},modified)
         self.stage_button.setText('更新暂存' if self.active_target in self.staged else '暂存')
         self.stage_button.setEnabled(self.active_target is not None and not self.is_busy())
 
@@ -428,6 +483,7 @@ class ScriptPage(QWidget):
         if config is None:
             return
         self.staged[self.active_target]=(deepcopy(config),self.previous,self.ngtype_source)
+        self.baselines[self.active_target]=self.form_state();self.drafts.pop(self.active_target,None)
         self.update_stage_markers()
         module=self.variables.selected_module()
         self.notify('已暂存 '+module['flow']+' / '+module['name']+'。')
@@ -579,13 +635,16 @@ class ScriptPage(QWidget):
                 if source in self.shared_classification:
                     self.shared_classification[destination]=self.shared_classification.pop(source)
                 target_id=str(data['module_id'])
-                for key in list(self.staged):
-                    if key[0]==source:
-                        draft=self.staged.pop(key)
-                        if key[2]!=target_id:
-                            self.staged[(destination,*key[1:])]=draft
+                # Other modules keep their staged and unstaged work on the new copy; the applied one is now in it.
+                for store in (self.staged,self.drafts,self.baselines):
+                    for key in list(store):
+                        if key[0]==source:
+                            value=store.pop(key)
+                            if key[2]!=target_id:
+                                store[(destination,*key[1:])]=value
                 target=next(m for m in data['metadata']['scripts'] if m['id']==target_id)
                 self.active_target=(destination,*self.module_key(target))
+                self.baselines[self.active_target]=self.form_state()
                 self.variables.set_metadata(data['metadata'],target_id=target_id)
                 self.variables.remember_password(data['metadata']['path'],self._apply_password)
             self.variables.status.setText('已保存并继续编辑：'+data['output'])

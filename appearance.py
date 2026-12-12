@@ -64,6 +64,10 @@ class AppearanceDialog(QDialog):
             layout.addWidget(radio)
             self.choices[key] = radio
         actions = QHBoxLayout()
+        update = QPushButton('检查更新')
+        update.clicked.connect(self.reject)
+        update.clicked.connect(lambda: parent.updates.check(manual=True))
+        actions.addWidget(update)
         actions.addStretch()
         cancel = QPushButton('取消')
         cancel.clicked.connect(self.reject)

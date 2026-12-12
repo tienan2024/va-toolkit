@@ -33,7 +33,7 @@ class QuantityTests(unittest.TestCase):
 
     def test_single_asset_exact_total_distribution_and_recipe(self):
         with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder);paths=[]
+            root=Path(folder).resolve();paths=[]
             for i in range(3):
                 p=root/f'OK-{i}.bmp';Image.new('L',(80,70),180+i).save(p);paths.append(str(p))
             result=generate_batch(paths,self.asset,self.settings,str(root/'out'))
@@ -52,7 +52,7 @@ class QuantityTests(unittest.TestCase):
 
     def test_pool_exact_small_total_skips_zero_allocation_sources(self):
         with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder);paths=[]
+            root=Path(folder).resolve();paths=[]
             for i in range(2):
                 p=root/f'OK-{i}.bmp';Image.new('L',(80,70),180).save(p);paths.append(str(p))
             paths.append(str(root/'unused-missing.bmp'))

@@ -9,7 +9,7 @@ if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
     throw '无法找到 .NET Framework 4.x x64 编译器。'
 }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Output) | Out-Null
-$sources = @('AnnotationHost.cs', 'CaptureDiagnostics.cs', 'CaptureServer.cs', 'ReceiverTransport.cs') |
+$sources = @('AnnotationHost.cs', 'CaptureDiagnostics.cs', 'CaptureServer.cs', 'ReceiverChecks.cs', 'ReceiverTransport.cs') |
     ForEach-Object { Join-Path $source $_ }
 $references = @('/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll','/reference:System.Web.Extensions.dll')
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$Output" @references @sources

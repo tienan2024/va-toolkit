@@ -55,6 +55,7 @@ for _key,_p in PRESETS.items():
     _p['focal_length_mm']=LENSES[_p['lens_model']]['focal_length_mm']
 
 LABELS={
+    'line':('线扫','Line scan'),'area':('面阵','Area scan'),
     'FrequencyConverter':('频率转换器输出','Frequency converter output'),
     'EncoderModuleOut':('编码器模块输出','Encoder module output'),
     'Software':('软触发','Software trigger'),
@@ -65,6 +66,8 @@ LABELS={
     'material':('材料宽度 → 工作距离','Material → distance'),
     'distance':('工作距离 → 视野','Distance → FOV'),
     'cycle':('按实测周期走料匹配Y','Measured cycle travel'),
+    'full_cycle':('整周期（前沿到前沿）','Full cycle (edge to edge)'),
+    'product':('产品及前后留白','Product and margins'),
     'pitch':('按实测走料匹配Y精度','Measured sampling pitch'),
     'quick':('快速估算','Quick estimate'),'thin_lens':('专业计算','Professional'),
     'custom':('自定义 / 已连接设备','Custom / connected device'),
@@ -78,7 +81,7 @@ LABELS={
     'legacy':('旧配置换算 · 待确认','Legacy value · confirm'),
     'RisingEdge':('上升沿','Rising edge'),'FallingEdge':('下降沿','Falling edge'),
     'Differential':('差分','Differential'),'Strobe':('频闪','Strobe'),'Output':('输出','Output'),
-    'Off':('关闭','Off'),'On':('开启','On'),'':('保持现状','Keep current'),
+    'Off':('关闭','Off'),'On':('开启','On'),'':('保持设备当前值','Keep current'),
     'AcquisitionStartActive':('采集开始有效','AcquisitionStartActive'),
     'AcquisitionStopActive':('采集停止有效','AcquisitionStopActive'),
     'CounterActive':('计数器有效','CounterActive'),'ExposureActive':('曝光有效','ExposureActive'),
@@ -92,9 +95,12 @@ LABELS={
 
 FIELD_LABELS={
     'line_inverters':'Line inversion',
+    'encoder_resolution':'Encoder resolution','encoder_input_multiplier':'Input multiplier',
     'framing_source':'Framing','horizontal_margin_percent':'Horizontal margin','vertical_margin_percent':'Vertical margin',
     'cycle_idle_lines':'Min. cycle idle','height_rounding':'Height rounding',
     'cycle_travel_mm':'Measured Z-cycle travel','frequency_strategy':'Frequency strategy',
+    'frame_height_mode':'Line scan coverage','measured_product_width_px':'Product width in original',
+    'measured_product_rows':'Product height in original',
     'target_width_mm':'Product width','target_length_mm':'Product length',
     'working_distance_mm':'Working distance','focal_length_mm':'Focal length',
     'pixel_pitch_um':'Pixel pitch','x_mm_per_px':'Pixel precision',

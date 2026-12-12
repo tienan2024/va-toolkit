@@ -1,10 +1,29 @@
 """A concrete preview of the target and port changes before SDK application."""
 from pathlib import Path
 import re
-from PySide6.QtCore import QThread,Signal,Qt
+from PySide6.QtCore import QObject, QRunnable, QThread, QThreadPool, Signal, Slot, Qt
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
     QLineEdit,QPushButton,QDialogButtonBox,QFileDialog,QPlainTextEdit)
 from sol_apply import apply_script,plan_application,discover_vm,sdk_apps,remember_vm,SolApplyError
+
+
+class VmSearchResult(QObject):
+    finished = Signal(str)
+
+
+class VmSearch(QRunnable):
+    def __init__(self):
+        super().__init__()
+        self.result = VmSearchResult()
+
+    def run(self):
+        try:
+            directory = discover_vm()
+        except Exception as exc:
+            from diagnostic_log import exception
+            exception('sol', 'vm_discovery_failed', exc)
+            directory = ''
+        self.result.finished.emit(directory)
 
 
 class SolApplyJob(QThread):
@@ -32,7 +51,8 @@ class SolApplyDialog(QDialog):
         title.setTextFormat(Qt.TextFormat.PlainText);title.setStyleSheet('font-size:16px;font-weight:600;');root.addWidget(title)
         info=QLabel('将当前生成代码导入所选模块，使用 VM 编译后另存新方案，再独立重载校验。原方案保留。')
         info.setWordWrap(True);root.addWidget(info)
-        form=QFormLayout();self.sdk=QLineEdit(discover_vm());sdk_row=QHBoxLayout();sdk_row.addWidget(self.sdk,1)
+        form=QFormLayout();self.sdk=QLineEdit();sdk_row=QHBoxLayout();sdk_row.addWidget(self.sdk,1)
+        self.sdk.setPlaceholderText('正在查找 VisionMaster…')
         browse=QPushButton('选择目录');browse.clicked.connect(self.browse_sdk);sdk_row.addWidget(browse);form.addRow('VisionMaster',sdk_row)
         stem=re.sub(r'_脚本已应用(?:_\d+)?$','',self.path.stem)
         output=self.path.with_name(stem+'_脚本已应用.sol');index=2
@@ -56,6 +76,16 @@ class SolApplyDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText('编译并另存方案');buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName('Primary')
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept_valid);buttons.rejected.connect(self.reject);root.addWidget(buttons)
+        search = VmSearch()
+        search.result.finished.connect(self.vm_search_finished)
+        QThreadPool.globalInstance().start(search)
+
+    @Slot(str)
+    def vm_search_finished(self, directory):
+        self.sdk.setPlaceholderText('选择 VisionMaster 安装目录')
+        if not self.sdk.text() and directory:
+            self.sdk.setText(directory)
+            self.error.clear()
 
     def browse_sdk(self):
         path=QFileDialog.getExistingDirectory(self,'选择 VisionMaster 安装目录',self.sdk.text())

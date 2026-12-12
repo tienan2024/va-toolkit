@@ -5,6 +5,7 @@ import struct
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 
 class SolError(ValueError):pass
@@ -79,7 +80,9 @@ def read_sol_parts(path,password=None):
                 if info.file_size>limit:raise SolError('SOL元数据超过读取限制。')
                 try:
                     with archive.open(info,pwd=secret) as stream:data=stream.read(limit+1)
-                except (RuntimeError,zipfile.BadZipFile) as exc:
+                except NotImplementedError as exc:
+                    raise SolError('SOL ZIP 条目的压缩或加密格式不受支持。') from exc
+                except (RuntimeError, zipfile.BadZipFile, zlib.error, EOFError) as exc:
                     if info.flag_bits&1:raise SolPasswordError('SOL密码缺失或不正确。') from None
                     raise SolError('SOL数据校验失败。') from exc
                 if len(data)>limit:raise SolError('SOL元数据超过读取限制。')

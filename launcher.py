@@ -79,45 +79,56 @@ def verify_package(report_path):
                     if hashlib.sha256((BRIDGE / name).read_bytes()).hexdigest() != expected:
                         raise RuntimeError('Annotation asset digest differs: '+name)
             annotation = toolbox.annotation
+            # The package check must not start an adb server on the build machine.
+            annotation.auto_usb = False
+            receiver_exe = BRIDGE / RECEIVER
+            check = subprocess.run([str(receiver_exe), '--selftest'], capture_output=True, timeout=60,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+            if check.returncode != 0 or b'PASS: loopback canvas protocol' not in check.stdout:
+                raise RuntimeError('Packaged annotation receiver self-test failed: '+check.stdout.decode('utf-8','replace')[-800:])
+            report['annotation_receiver_selftest']=True
             toolbox.select_page(5)
             if (not toolbox.annotation_nav.isChecked() or annotation.missing(RECEIVER, 'README.md')
                     or (BRIDGE / 'windows/PenReceiver.exe').exists()):
                 raise RuntimeError('Annotation page or resources missing')
             previous_cwd = Path.cwd()
+
+            def wait_for(condition, seconds=4):
+                deadline=time.monotonic()+seconds
+                while not condition() and time.monotonic()<deadline:
+                    app.processEvents()
+                    time.sleep(.01)
+                return condition()
             try:
                 os.chdir(root)
                 adb=verified_adb(BRIDGE/'platform-tools')
                 if adb is None or subprocess.run([str(adb),'version'], capture_output=True,
                         timeout=10, creationflags=subprocess.CREATE_NO_WINDOW).returncode != 0:
                     raise RuntimeError('Bundled Android Debug Bridge is missing or unusable')
-                annotation.receiver_button.click()
+                # Opening the page starts the receiver by itself.
+                wait_for(lambda: annotation.receiver.ready, 8)
                 wait_worker(annotation)
                 if not annotation.receiver.ready or not re.fullmatch(r'\d{8}', annotation.pairing_code):
                     raise RuntimeError('Packaged annotation receiver failed to start: '+annotation.status.text())
-                if annotation.control.isChecked() or annotation.code.text()==annotation.pairing_code:
-                    raise RuntimeError('Annotation receiver must start in observe mode with the code hidden')
-                deadline=time.monotonic()+3
-                while not annotation.screen_options and time.monotonic()<deadline:
-                    app.processEvents()
-                    time.sleep(.01)
-                if not annotation.screen_options:
+                if annotation.code.text()==annotation.pairing_code:
+                    raise RuntimeError('Annotation pairing code must start hidden')
+                if not wait_for(lambda: annotation.state.get('mode') in ('auto','observe')):
+                    raise RuntimeError('Packaged annotation state did not arrive')
+                if annotation.state.get('control'):
+                    raise RuntimeError('Annotation receiver must not control input before a tablet session')
+                if not wait_for(lambda: bool(annotation.screen_options), 3):
                     raise RuntimeError('Packaged annotation screen enumeration failed')
                 annotation.screen_picker.setCurrentIndex(1)
-                selected, width, height, _ = annotation.screen_options[0]
-                deadline=time.monotonic()+3
-                while annotation.selected_screen_ack!=selected and time.monotonic()<deadline:
-                    app.processEvents()
-                    time.sleep(.01)
-                if annotation.selected_screen_ack!=selected:
+                selected, width, height = annotation.screen_options[0][:3]
+                if not wait_for(lambda: annotation.selected_screen_ack==selected, 3):
                     raise RuntimeError('Packaged screen choice did not reach the receiver')
-                for armed, label in ((True,'控制已开启'),(False,'仅观察')):
-                    annotation.control.setChecked(armed)
-                    deadline=time.monotonic()+3
-                    while label not in annotation.connection.text() and time.monotonic()<deadline:
-                        app.processEvents()
-                        time.sleep(.01)
-                    if label not in annotation.connection.text():
-                        raise RuntimeError('Packaged input-control command did not reach the receiver')
+                # Observe only: the package check never executes input. Sent directly so the
+                # user's saved control preference stays unchanged.
+                annotation.receiver.send('observe')
+                if not wait_for(lambda: annotation.state.get('mode')=='observe', 3):
+                    raise RuntimeError('Packaged input-control command did not reach the receiver')
+                points=[]
+                annotation.receiver.calibration.connect(points.append)
                 with (socket.create_connection(('127.0.0.1',18765), timeout=3),
                       socket.create_connection(('127.0.0.1',18767), timeout=3) as client, client.makefile('rwb') as stream):
                     def request(data):
@@ -125,11 +136,23 @@ def verify_package(report_path):
                         stream.flush()
                         return json.loads(stream.readline())
                     # Old stored dimensions must not override the screen actually chosen for this session.
-                    reply=request({'token':annotation.pairing_code,'autoDisplay':True,'width':123,'height':123})
-                    if (reply.get('status'),reply.get('displayWidth'),reply.get('displayHeight'))!=('ready',width,height):
-                        raise RuntimeError('Packaged annotation handshake failed')
+                    reply=request({'token':annotation.pairing_code,'v':2,'autoDisplay':True,'raw':True,
+                                   'screenWidth':width,'screenHeight':height,'width':123,'height':123})
+                    if (reply.get('status'),reply.get('displayWidth'),reply.get('displayHeight'),reply.get('raw'))!=('ready',width,height,True):
+                        raise RuntimeError('Packaged annotation handshake failed: '+json.dumps(reply,ensure_ascii=False))
                     if request({'phase':'tap','button':'left','x':.5,'y':.5}).get('status')!='observed':
                         raise RuntimeError('Packaged annotation observe path failed')
+                    if not wait_for(lambda: bool(annotation.state.get('session'))):
+                        raise RuntimeError('Packaged annotation session state missing')
+                    annotation.receiver.send('calibrate begin')
+                    if not wait_for(lambda: annotation.state.get('calibrating') is True, 3):
+                        raise RuntimeError('Packaged calibration mode did not start')
+                    if request({'phase':'tap','button':'left','x':.25,'y':.75}).get('status')!='calibration':
+                        raise RuntimeError('Packaged calibration tap was not captured')
+                    if not wait_for(lambda: bool(points), 3) or abs(points[0]['u']-.25)>1e-6:
+                        raise RuntimeError('Packaged calibration point did not reach the toolbox')
+                    annotation.receiver.send('calibrate end')
+                report['annotation_calibration_capture']=True
             finally:
                 os.chdir(previous_cwd)
                 annotation.receiver.stop()
@@ -194,6 +217,72 @@ def verify_package(report_path):
             finally:
                 shipment.close()
             report['shipping_excel_export'] = True
+            from station_cad import CATALOG_PATH, check_models
+            from station_diagram import aiming, load_diagram, optical_angle
+            from station_mates import check_mates
+            from station_export import NATIVE_LIBRARY, export_station
+            import pythoncom
+            from win32com.client import dynamic
+            toolbox.select_page(6)
+            station = toolbox.station
+            app.processEvents()
+            if not toolbox.station_nav.isChecked() or not station.active_item():
+                raise RuntimeError('Station diagram workspace is unavailable')
+            if not hasattr(station, 'engineering_action') or not dynamic.Dispatch or not pythoncom.CoInitialize:
+                raise RuntimeError('SolidWorks export entry or Windows COM runtime is unavailable')
+            if station.palette_modes.findData('station') != 0 or station.palette_modes.findData('generic') != 1:
+                raise RuntimeError('Station part library sections are unavailable')
+            report['station_cad_library'] = False
+            if CATALOG_PATH.is_file():
+                if not NATIVE_LIBRARY.is_file():
+                    raise RuntimeError('CV1 native parts are missing')
+                if os.environ.get('VT_VERIFY_SOLIDWORKS_EXPORT') == '1':
+                    exported = export_station(root, station.diagram())
+                    if not all(any(exported.glob(pattern)) for pattern in ('*.SLDASM', '*.SLDDRW', '*.dwg', '*.png')):
+                        raise RuntimeError('SolidWorks installation export is incomplete')
+                    report['station_solidworks_export'] = True
+                camera_item = station.active_item()
+                if (not camera_item.model or camera_item.raster.image.isNull() or station.fields['length'].isEnabled()
+                        or len(station.scene.parts) != 14 or len(station.scene.mates) != 13):
+                    raise RuntimeError('CV1 CAD assembly or dimensions were not loaded')
+                station.optics_fields['degrees'].setValue(75)
+                station.optics_fields['distance'].setValue(225)
+                surface = station.scene.datum()
+                if (abs(90-optical_angle(camera_item.part, surface)-75) > .02 or
+                        abs(aiming(camera_item.part, surface)[1]-225) > .05):
+                    raise RuntimeError('CV1 optical parameter fields did not update the installed camera')
+                check_mates(station.diagram(), station.models)
+                report['station_optical_controls'] = True
+                station._set_diagram(station.reference_diagram())
+                camera_item = station.active_item()
+                station.track_fields['travel'].setValue(340)
+                station.track_fields['twist'].setValue(15)
+                if abs(camera_item.part.y-95) > .01 or abs(camera_item.part.tilt-15) > .01:
+                    raise RuntimeError('CV1 camera did not slide and rotate around its rod')
+                light = station.add_part('cv1.light', (45, 35))
+                if light.model_id != 'cv1.light' or not station.active_item().model:
+                    raise RuntimeError('CV1 CAD palette could not create an instance')
+                station.remove_part()
+                camera_item.setSelected(True)
+                station.release_mate()
+                station.align_part()
+                if camera_item.part.id not in station.scene.mates:
+                    raise RuntimeError('CV1 camera did not mate to a compatible guide')
+                station.release_mate()
+                report['station_cad_library'] = True
+            station.fields['z'].setValue(315)
+            station.views.setCurrentIndex(station.views.findData('axon'))
+            data_path, png_path = root/'TEST_ONLY_station.json',root/'TEST_ONLY_station.png'
+            station.save_to(data_path)
+            diagram = load_diagram(data_path)
+            check_models(diagram, station.models)
+            check_mates(diagram, station.models)
+            station.export_png(png_path)
+            with Image.open(png_path) as rendered:
+                if (next(part.z for part in diagram.parts if part.kind=='camera')!=315 or
+                        rendered.width!=1660 or rendered.height<1100):
+                    raise RuntimeError('Station coordinates or PNG export did not round-trip')
+            report['station_diagram_export'] = True
             yy, xx = np.indices((320, 400))
             image = Image.fromarray((180 + xx%11 + yy%7).astype(np.uint8))
             ok = root/'TEST_ONLY_ok.bmp'
@@ -478,29 +567,41 @@ def verify_package(report_path):
             if not bridge.is_file() or not hasattr(panel,'write_button'):raise RuntimeError('SOL SDK adapter or apply control missing')
             report['sol_apply_adapter_available']=True
             toolbox.select_page(3);camera_page=toolbox.camera
-            from camera_model import workflow_settings
-            initial=camera_page.settings()
-            if (initial.camera_model_id,initial.cycle_travel_mm,initial.exposure_us,initial.line_inverters)!=(
-                    'MV-CL024-91GM',500,20,{'Line0':True,'Line4':True}):
-                raise RuntimeError('Frozen camera worksite profile did not load')
-            report['camera_worksite_reference']=True
+            from camera_model import CameraSettings, calculate, workflow_settings
+            initial = camera_page.settings()
+            template = camera_page.plan
+            template_nodes = {node['key']: node['value'] for node in template['nodes'] if not node['selectors']}
+            if (initial.camera_model_id != 'MV-CL024-91GM' or initial.line_inverters != {'Line0':True,'Line4':True}
+                    or tuple(template_nodes[key] for key in ('PreDivider','Multiplier','PostDivider','Height')) != (2,3,1,3000)
+                    or template['metrics']['height_reserve_lines'] != 0
+                    or template['metrics']['product_image_width_px'] != 2000
+                    or template['metrics']['line_triggers_per_cycle'] != 3000
+                    or camera_page.encoder_count_result.text() != '2000'
+                    or camera_page.controls['encoder_resolution'].value() != 1000
+                    or camera_page.controls['encoder_input_multiplier'].currentData() != 2
+                    or camera_page.line_results['height'][1].text() != '3000'
+                    or (initial.a_debounce_ns, initial.z_debounce_ns) != (200,400)):
+                raise RuntimeError('The bundled CL024 template did not produce the expected capture plan')
+            report['camera_worksite_reference'] = True
+
+            camera_page.controls['target_width_mm'].setValue(180)
+            camera_page.controls['target_length_mm'].setValue(210)
+            plan = camera_page.recalculate()
+            if (plan['blocking'] or plan['metrics']['height'] != 2333
+                    or plan['metrics']['theoretical_image_height'] != 2333
+                    or 'cycle_travel_mm' in camera_page.controls or camera_page.write_button.isEnabled()):
+                raise RuntimeError('Product-ratio Height or camera write guard failed')
+            report['camera_aspect_height'] = True
+            camera_page.controls['measured_product_width_px'].setValue(1800.9)
+            camera_page.controls['encoder_input_multiplier'].setCurrentIndex(
+                camera_page.controls['encoder_input_multiplier'].findData(1))
+            plan = camera_page.recalculate()
+            if (plan['metrics']['height'] != 2101 or plan['metrics']['line_triggers_per_cycle'] != 2500
+                    or plan['metrics']['product_image_width_source'] != 'measured'
+                    or camera_page.encoder_count_result.text() != '1000'):
+                raise RuntimeError('Measured product width or effective pulse calculation failed')
             camera_page.load_settings(workflow_settings())
-            camera_page.recalculate();metrics=camera_page.plan['metrics']
-            if not metrics['frequency_pending'] or metrics['line_triggers_per_cycle'] is not None or not camera_page.plan['blocking']:
-                raise RuntimeError('Missing cycle measurement must leave automatic factors pending')
-            if any(n['key'] in ('PreDivider','Multiplier','PostDivider') for n in camera_page.plan['nodes']):
-                raise RuntimeError('Uncalibrated automatic factors leaked into camera nodes')
-            camera_page.controls['cycle_travel_mm'].setValue(429.6875);camera_page.recalculate();metrics=camera_page.plan['metrics']
-            if (metrics['width'],metrics['height'],metrics['product_height_lines'],metrics['cycle_idle_available'])!=(2048,3800,3724,200) or metrics['lines_per_product']!=4000 or camera_page.write_button.isEnabled():
-                raise RuntimeError('Frozen camera calculation or write guard failed')
-            if camera_page.plan['settings']['multiplier']!=4:raise RuntimeError('Cycle capacity multiplier failed')
-            from camera_model import CameraSettings,calculate
-            fraction=calculate(CameraSettings(precision_source='precision',line_y_source='square',sensor_width=2048,
-                target_width_mm=40,target_length_mm=60,x_mm_per_px=.02,y_mm_per_px=.02,products_per_minute=300,
-                frequency_strategy='cycle',auto_frequency=True,cycle_travel_mm=90,frequency_tolerance_percent=15))
-            if fraction['blocking'] or fraction['metrics']['frequency_solution']['ratio']!=5 or fraction['metrics']['material_height_px']!=3334:
-                raise RuntimeError('Measured cycle must use small factors and report actual sampling')
-            report['camera_small_factors']=True
+            metrics = camera_page.plan['metrics']
             camera_page.connection_button.setChecked(True)
             for _ in range(8):app.processEvents()
             if camera_page.optics_summary.y()<=camera_page.metrics.geometry().bottom():
@@ -547,8 +648,9 @@ def verify_package(report_path):
             camera_page.load_settings(original_camera_settings)
             report['camera_auto_device_model']=True
             from camera_mfa import read_mfa
-            if not any('MFA' in action.text() for action in camera_page.files_button.menu().actions()):
-                raise RuntimeError('MFA import entry missing')
+            if ('MFA' not in camera_page.mfa_button.text() or
+                    any('MFA' in action.text() for action in camera_page.files_button.menu().actions())):
+                raise RuntimeError('MFA import must be on the device bar')
             report['camera_mfa_import']=True
             from camera_transaction import USER_SET_SAVE_DELAY_S
             if USER_SET_SAVE_DELAY_S!=3.0:raise RuntimeError('Production UserSet Save delay missing')
@@ -560,7 +662,6 @@ def verify_package(report_path):
             from diagnostic_ui import DiagnosticDialog
             debug_dialog=DiagnosticDialog(toolbox);debug_dialog.refresh();debug_dialog.close()
             report['global_diagnostics']=True
-            report['camera_cycle_capacity']=True;report['camera_measured_cycle']=True
             if camera_page.controls['working_distance_mm'].isHidden() or not camera_page.controls['working_distance_mm'].isEnabled() or not camera_page.controls['framing_source'].isHidden():
                 raise RuntimeError('Frozen automatic camera input layout failed')
             if (metrics['material_width_px'],metrics['material_height_px'])!=(1862,3724):
@@ -577,14 +678,14 @@ def verify_package(report_path):
             camera_page.controls['target_width_mm'].setValue(210);camera_page.recalculate()
             if (not wd.isReadOnly() or wd.value()!=fixed_distance or wd.buttonSymbols().name!='NoButtons' or
                     abs(camera_page.controls['horizontal_margin_percent'].value()-4.76)>.001 or
-                    camera_page.controls['ppr'].buttonSymbols().name=='NoButtons'):
+                    camera_page.controls['multiplier'].buttonSymbols().name=='NoButtons'):
                 raise RuntimeError('Frozen fixed value or scoped lock control failed')
             camera_page.controls['target_width_mm'].setValue(200);camera_page.recalculate()
             camera_page.lock_buttons['working_distance_mm'].click()
             report['camera_fixed_values']=True
             from camera_model import CameraSettings
             camera_page.load_settings(CameraSettings(kind='area',target_length_mm=120,frame_selector='FrameStart'))
-            if any(n['key']=='PreDivider' for n in camera_page.plan['nodes']) or camera_page.controls['ppr'].isEnabled():
+            if any(n['key']=='PreDivider' for n in camera_page.plan['nodes']) or camera_page.controls['multiplier'].isEnabled():
                 raise RuntimeError('Frozen area camera plan included line-scan encoder controls')
             camera_page.load_settings(workflow_settings())
             for key in ('area5mp','area5mp_color','area5mp_standard','area5mp_standard_color'):
@@ -620,12 +721,12 @@ def verify_package(report_path):
                 raise RuntimeError('Frozen camera default view did not hide advanced details')
             camera_page.load_settings(CameraSettings(target_length_mm=280,image_vertical_margin_mm=12))
             metrics=camera_page.plan['metrics']
-            if (metrics['height'],metrics['product_height_lines'],metrics['background_height_lines'])!=(2920,2800,120):
-                raise RuntimeError('Frozen camera background-margin calculation failed')
+            if metrics['height'] != 2867 or metrics['height_reserve_lines'] != 0:
+                raise RuntimeError('Frozen camera capture height calculation failed')
             camera_page.load_settings(CameraSettings(precision_source='optics',focal_length_mm=25,pixel_pitch_um=7))
             if abs(camera_page.plan['metrics']['x_mm_per_px']-.112)>1e-9:
                 raise RuntimeError('Frozen camera optical estimate failed')
-            report.update(camera_simple_default=True,camera_background_margins=True,camera_optical_estimate=True)
+            report.update(camera_simple_default=True,camera_optical_estimate=True)
             for asset in ('chevron-down.svg','plus.svg','minus.svg'):
                 if QtGui.QIcon(str(Path(__file__).resolve().parent/'assets'/asset)).pixmap(16,16).isNull():
                     raise RuntimeError('Frozen camera control icon missing: '+asset)
@@ -645,7 +746,8 @@ def verify_package(report_path):
             camera_page.language_box.setCurrentIndex(camera_page.language_box.findData('en'))
             if source.currentData()!=raw or source.currentText()!=raw:raise RuntimeError('Translated options changed SDK values')
             report.update(camera_mvs_tabs=True,camera_inverse_optics=True,camera_enum_language=True)
-            from PySide6.QtWidgets import QComboBox
+            from PySide6.QtWidgets import QComboBox,QAbstractSpinBox
+            number_fields=0
             for page_index in range(4):
                 toolbox.select_page(page_index);app.processEvents()
                 choices=toolbox.pages.widget(page_index).findChildren(QComboBox)
@@ -654,6 +756,14 @@ def verify_package(report_path):
                 if not choice.view().isVisible() or not choice.property('vtSharedReady'):
                     raise RuntimeError('Shared controls missing on page '+str(page_index))
                 choice.hidePopup()
+                # Qt 6.11.3 and 6.12.0 shrink this text area to 1 px under a style sheet, which leaves the values blank.
+                for spin in toolbox.pages.widget(page_index).findChildren(QAbstractSpinBox):
+                    if not spin.isVisible() or spin.buttonSymbols()!=QAbstractSpinBox.ButtonSymbols.NoButtons:continue
+                    number_fields+=1
+                    if spin.lineEdit().width()*2<=spin.width():
+                        raise RuntimeError(f'Number box text area collapsed on page {page_index} under Qt {QtCore.qVersion()}')
+            if number_fields<10:raise RuntimeError(f'Only {number_fields} number boxes were checked')
+            report['number_fields_visible']=True
             camera_page.load_settings(CameraSettings(height_override=3200,ppr=2000,products_per_minute=400))
             keys={n['key']:n['value'] for n in camera_page.plan['nodes']}
             if camera_page.plan['blocking'] or keys.get('AcquisitionBurstFrameCount')!=1 or keys.get('AcquisitionMode')!='Continuous':
@@ -707,5 +817,18 @@ if __name__ == '__main__':
     if is_cli:
         from cli import main as cli_main
         sys.exit(cli_main(cli_args))
+    if getattr(sys, 'frozen', False):
+        from engine import VERSION
+        from update_service import preferred_executable, start_executable
+        if '--no-update-redirect' in sys.argv:
+            sys.argv.remove('--no-update-redirect')
+        else:
+            try:
+                newer = preferred_executable(VERSION)
+                if newer:
+                    start_executable(newer, sys.argv[1:])
+                    sys.exit(0)
+            except OSError:
+                pass  # A moved or inaccessible update must not prevent launching the current copy.
     from app import main
     sys.exit(main())

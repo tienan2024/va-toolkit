@@ -137,7 +137,7 @@ THEME+='\n'+SHARED_CONTROLS+'''
 QWidget#ModeMarker { background:#5842b6; border-radius:1px; }
 QGraphicsView#StationCanvas { background: #fbfcfd; border: 1px solid #c9d5dd; }
 QWidget#StationLibrary, QWidget#StationInspector, QWidget#StationMountControls { background: #ffffff; }
-QToolButton#StationPart { background: #f8fafb; border: 1px solid #d6dfe6; border-radius: 5px; padding: 2px; color: #263b50; }
+QToolButton#StationPart { background: #f8fafb; border: 1px solid #d6dfe6; border-radius: 7px; padding: 2px; font-size: 12px; color: #263b50; }
 QToolButton#StationPart:hover { background: #eef3f6; border-color: #92a6b7; }
 QToolButton#StationPart:pressed, QToolButton#StationPart:focus { border-color: #5842b6; }
 QListWidget#StationPartList { padding: 2px; }

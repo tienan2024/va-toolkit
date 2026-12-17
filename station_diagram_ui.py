@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGraphicsItem, QGraphicsScene,
     QGraphicsView, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QInputDialog, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QInputDialog, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionToolButton,
+    QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
 
 from station_cad import bundled_library, check_models
@@ -26,12 +27,14 @@ from station_marks import draw_callouts, measurement_marks, optical_target, surf
 from station_focus import (FOCUS_TOLERANCE_MM, hit_error, pick_uv, plane_visibility,
                            reference_surface, surface_uv, target_world)
 from station_focus_lock import edit_at_focus, edit_locked_optics, lock_focus, maintain_focus, verify_focus
-from station_render import COLORS, VIEW_DEPTH, compose_parts, part_raster
+from station_render import COLORS, VIEW_DEPTH, compose_parts, part_raster, part_thumbnail
 from station_export import StationExportError, export_station, inspect_native_part
 from station_optics import adjust_optics
 from ui_controls import ModeStrip, unattended
 
 MIME_PART = 'application/x-vt-station-part'
+CARD_HEIGHT = 66
+CARD_GAP = 6
 SIZE_FIELDS = ('length', 'width', 'height')
 POSE_FIELDS = ('x', 'y', 'z', 'yaw', 'tilt', 'roll')
 
@@ -253,28 +256,37 @@ def part_swatch(color):
 
 
 class PaletteButton(QToolButton):
-    def __init__(self, key, label, source=None, image=None):
+    def __init__(self, key, label, image, source=None):
         super().__init__()
         self.key = key
         self.press = None
         self.setObjectName('StationPart')
         self.setText(label)
         self.setAccessibleName('添加' + label)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        # Model names must never force a column wider than half of the viewport.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(1)
+        self.setFixedHeight(CARD_HEIGHT)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setToolTip(f'{source}\n点击添加，或拖入画布' if source else '点击添加，或拖入画布')
-        if image is not None:
-            # Use the very same CAD geometry that will be inserted into the station.
-            self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            self.setIconSize(QSize(62, 30))
-            thumbnail = image.scaled(124, 60, Qt.AspectRatioMode.KeepAspectRatio,
-                                     Qt.TransformationMode.SmoothTransformation)
-            self.setIcon(QIcon(QPixmap.fromImage(thumbnail)))
-            self.setFixedHeight(60)
-        else:
-            self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-            self.setFixedHeight(32)
+        self.setToolTip('\n'.join(filter(None, (label, source, '点击添加，或拖入画布'))))
+        # Prefer the part's name over a model prefix such as "SX-T30-300".
+        prefix, _, name = label.partition(' ')
+        self.caption = name if source and '-' in prefix and name else label
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.setIconSize(QSize(72, 36))
+        thumbnail = image.scaled(144, 72, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        self.setIcon(QIcon(QPixmap.fromImage(thumbnail)))
+
+    def paintEvent(self, event):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        option.text = self.fontMetrics().elidedText(self.caption, Qt.TextElideMode.ElideRight,
+                                                    max(0, self.width() - 10))
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, option)
+        painter.end()
 
     def mousePressEvent(self, event):
         self.press = event.position() if event.button()==Qt.MouseButton.LeftButton else None
@@ -702,7 +714,7 @@ class StationDiagramPage(QWidget):
         root.addLayout(workspace,1)
         left = QFrame()
         left.setObjectName('Panel')
-        left.setFixedWidth(186)
+        left.setFixedWidth(220)
         palette = QVBoxLayout(left)
         palette.setContentsMargins(10,10,10,10)
         palette.setSpacing(6)
@@ -956,45 +968,72 @@ class StationDiagramPage(QWidget):
             panel.setObjectName('StationLibrary')
             buttons = QGridLayout(panel)
             buttons.setContentsMargins(0, 0, 0, 0)
-            buttons.setSpacing(6)
+            buttons.setSpacing(CARD_GAP)
+            buttons.setAlignment(Qt.AlignmentFlag.AlignTop)
+            buttons.setColumnStretch(0, 1)
+            buttons.setColumnStretch(1, 1)
             scroll = QScrollArea(self)
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.verticalScrollBar().setSingleStep(CARD_HEIGHT + CARD_GAP)
             scroll.setWidget(panel)
             scroll.setVisible(not panels)
             layout.addWidget(scroll)
             panels.append(scroll)
 
         def show_group(index):
+            if index == 1 and not self.generic_palette_scroll.widget().layout().count():
+                self.fill_palette(self.generic_palette_scroll,
+                                  [(kind, info[0], make_part(kind)) for kind, info in PARTS.items()])
             for group_index, panel in enumerate(panels):
                 panel.setVisible(group_index == index)
             self.import_button.setVisible(index == 0)
-            if index == 0:
-                self.refresh_station_palette()
 
-        self.station_palette_scroll = panels[0]
+        self.station_palette_scroll, self.generic_palette_scroll = panels
         self.station_palette = panels[0].widget().layout()
+        self._palette_signature = None
         self.import_button = self.button(layout, '读取 SolidWorks 部件…', self.import_native_file)
         self.palette_modes = modes
-        generic = panels[1].widget().layout()
-        self.fill_palette(generic, [(kind, info[0], None) for kind, info in PARTS.items()])
-        panels[1].setFixedHeight(min(246, generic.sizeHint().height() + 2))
         modes.currentIndexChanged.connect(show_group)
 
-    def fill_palette(self, layout, entries):
+    def fit_palette_height(self, scroll):
+        # Leave room for the placed parts list even on a short display.
+        rows = 2 if self.height() < 600 else 3
+        limit = rows * CARD_HEIGHT + (rows - 1) * CARD_GAP
+        scroll.setFixedHeight(min(limit, scroll.widget().minimumHeight()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for scroll in (self.station_palette_scroll, self.generic_palette_scroll):
+            self.fit_palette_height(scroll)
+
+    def fill_palette(self, scroll, entries):
+        panel = scroll.widget()
+        layout = panel.layout()
+        while layout.count():
+            old = layout.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
         for index, (key, label, part) in enumerate(entries):
-            model = self.models.get(part.model_id) if part else None
-            image = (part_raster(part.kind, model, part.length, part.width, part.height,
-                                 'axon', 0, 0, 0).image if part else None)
-            button = PaletteButton(key, label, model.source if model else None, image)
+            model = self.models.get(part.model_id)
+            image = part_thumbnail(part.kind, model, part.length, part.width, part.height)
+            button = PaletteButton(key, label, image, model.source if model else None)
             button.clicked.connect(lambda _, ident=key: self.add_part(ident))
             layout.addWidget(button, index//2, index%2)
+        if not entries:
+            empty = QLabel('当前工位还没有部件')
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setFixedHeight(CARD_HEIGHT)
+            layout.addWidget(empty, 0, 0, 1, 2)
+
+        # Newly inserted buttons are still hidden during a click handler. Qt's
+        # sizeHint() can report zero until the next event, so count actual rows.
+        rows = max(1, (len(entries) + 1) // 2)
+        panel.setMinimumHeight(rows * CARD_HEIGHT + (rows - 1) * CARD_GAP)
+        self.fit_palette_height(scroll)
 
     def refresh_station_palette(self):
-        layout = self.station_palette
-        while layout.count():
-            layout.takeAt(0).widget().deleteLater()
         entries = {}
         for item in self.scene.parts.values():
             part = item.part
@@ -1002,10 +1041,13 @@ class StationDiagramPage(QWidget):
             if key not in entries:
                 entries[key] = (f'placed:{part.id}', self.models[part.model_id].label
                                 if part.model_id else part.name, part)
-        self.fill_palette(layout, entries.values())
-        if not entries:
-            layout.addWidget(QLabel('当前工位还没有部件'), 0, 0, 1, 2)
-        self.station_palette_scroll.setFixedHeight(min(246, layout.sizeHint().height() + 2))
+        # Adding another instance should keep the clicked button, focus and scroll
+        # position. Replace the button if its source instance was removed.
+        signature = tuple((key, ident, label, self.models.get(part.model_id))
+                          for key, (ident, label, part) in entries.items())
+        if signature != self._palette_signature:
+            self.fill_palette(self.station_palette_scroll, entries.values())
+            self._palette_signature = signature
 
     def diagram(self):
         return Diagram(self.title.text().strip() or '未命名工位',
@@ -1418,7 +1460,9 @@ class StationDiagramPage(QWidget):
     def edit_part(self, field, value):
         item = self.active_item()
         if item and (field == 'name' or self.fields[field].isEnabled()):
-            self.apply_pose(replace(item.part, **{field: value}))
+            applied = self.apply_pose(replace(item.part, **{field: value}))
+            if applied and (field == 'name' or field in SIZE_FIELDS):
+                self.refresh_station_palette()
 
     def edit_slider(self, field, value):
         item = self.active_item()

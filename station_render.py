@@ -173,6 +173,16 @@ class PartRaster:
 @lru_cache(maxsize=24)
 def part_raster(kind, model, length, width, height, view, yaw, tilt, roll):
     """Build the local depth and colour once. Moving a part never rasterizes its CAD anew."""
+    return _rasterize(kind, model, length, width, height, view, yaw, tilt, roll, 1080)
+
+
+@lru_cache(maxsize=48)
+def part_thumbnail(kind, model, length, width, height):
+    """Keep small card images separate so opening the library doesn't evict canvas depth buffers."""
+    return _rasterize(kind, model, length, width, height, 'axon', 0, 0, 0, 160).image
+
+
+def _rasterize(kind, model, length, width, height, view, yaw, tilt, roll, max_edge):
     axes = np.eye(3)
     rotation = np.asarray([rotate_point(*axis, yaw, tilt, roll) for axis in axes])
     projection = np.asarray([project(axis, view) for axis in axes])
@@ -186,7 +196,7 @@ def part_raster(kind, model, length, width, height, view, yaw, tilt, roll):
     visible = np.abs(ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0]) > 1e-8
     lower, upper = flat.min(axis=(0, 1)), flat.max(axis=(0, 1))
     extent = upper - lower
-    scale = min(6., 1080 / max(1., *extent))
+    scale = min(6., max_edge / max(1., *extent))
     w, h = np.ceil(extent * scale).astype(int) + 4
     bounds = QRectF(*(lower - 2 / scale), w / scale, h / scale)
     if np.any(visible):

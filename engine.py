@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from vt_file_menu import update_converted_annotations
 from vt_xml import write_vt_xml
 
-VERSION = "8.1.1"
+VERSION = "8.1.2"
 PRODUCT_NAME = "VA Toolkit"
 PRODUCT_TITLE = PRODUCT_NAME + " · 视觉与自动化工具箱"
 DEFAULT_OUTPUT_SUFFIX = "_制作缺陷"

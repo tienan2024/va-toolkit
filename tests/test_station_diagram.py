@@ -12,12 +12,13 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from station_cad import bundled_library, check_models, load_library
-from station_diagram import (Diagram, DiagramError, aiming, load_diagram, make_part, optical_angle,
+from station_diagram import (PARTS, Diagram, DiagramError, aiming, load_diagram, make_part, optical_angle,
                              project, sample_diagram, save_diagram, unproject)
 from station_diagram_ui import StationDiagramPage, optical_target
 from station_drawing_geometry import focus_rows, front_window, installation_marks, sheet_scale
 from station_focus_lock import verify_focus
 from station_mates import check_mates, mate_ports, move_assembly, nearest_mate, slider_values
+from theme import STYLESHEETS
 
 
 class StationGeometryTests(unittest.TestCase):
@@ -108,6 +109,87 @@ class StationGeometryTests(unittest.TestCase):
 
 
 class StationEditorTests(unittest.TestCase):
+    def test_every_station_tile_stays_visible_after_click_and_library_switch(self):
+        app = QApplication.instance() or QApplication([])
+        page = StationDiagramPage()
+        self.addCleanup(page.close)
+        page.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        page.setStyleSheet(STYLESHEETS['classic'])
+        page.resize(1370, 764)
+        page.show()
+        QTest.qWait(30)
+        area = page.station_palette_scroll
+        grid = page.station_palette
+        height = area.viewport().height()
+        self.assertGreaterEqual(grid.count(), 5)
+        self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(area.verticalScrollBar().maximum(), 0)
+        for index in range(grid.count()):
+            button = grid.itemAt(index).widget()
+            self.assertTrue(button.isVisible())
+            self.assertTrue(area.viewport().rect().contains(button.geometry()))
+            self.assertFalse(button.icon().isNull())
+            count = page.parts.count()
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            app.processEvents()
+            self.assertEqual(page.parts.count(), count + 1)
+            self.assertIs(grid.itemAt(index).widget(), button)
+            self.assertEqual(area.viewport().height(), height)
+
+        page.resize(1140, 566)
+        app.processEvents()
+        bar = area.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(bar.maximum())
+        short_height = area.viewport().height()
+        self.assertGreater(short_height, grid.itemAt(0).widget().height())
+        QTest.mouseClick(grid.itemAt(grid.count() - 1).widget(), Qt.MouseButton.LeftButton)
+        page.palette_modes.setCurrentIndex(1)
+        app.processEvents()
+        library = page.generic_palette_scroll
+        self.assertEqual(library.widget().layout().count(), len(PARTS))
+        self.assertEqual(library.horizontalScrollBar().maximum(), 0)
+        page.palette_modes.setCurrentIndex(0)
+        app.processEvents()
+        self.assertEqual(area.viewport().height(), short_height)
+        self.assertEqual(bar.value(), bar.maximum())
+        self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+
+    def test_palette_handles_empty_long_names_and_replaced_source(self):
+        app = QApplication.instance() or QApplication([])
+        page = StationDiagramPage()
+        self.addCleanup(page.close)
+        page.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        page.resize(1200, 720)
+        page.show()
+        page._set_diagram(Diagram('新工位'))
+        area = page.station_palette_scroll
+        grid = page.station_palette
+        QTest.qWait(20)
+        self.assertGreater(area.height(), 30)
+        self.assertIn('没有部件', grid.itemAt(0).widget().text())
+        source = page.add_part('camera')
+        label = '工位一相机' * 7
+        page.part_name.setText(label)
+        page.rename_part()
+        QTest.qWait(20)
+        button = grid.itemAt(0).widget()
+        self.assertIn(label, button.toolTip())
+        self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+        duplicate = page.add_part(button.key)
+        self.assertEqual(grid.count(), 1)
+        page.parts.setCurrentRow(0)
+        self.assertEqual(page.active_item().part.id, source.id)
+        page.remove_part()
+        app.processEvents()
+        self.assertEqual(grid.itemAt(0).widget().key, 'placed:' + duplicate.id)
+        single = area.height()
+        page.add_part('bar')
+        page.add_part('mount')
+        self.assertGreater(area.height(), single)
+        page.remove_part()
+        self.assertEqual(area.height(), single)
+
     def test_inline_edit_from_lower_bracket_locks_ray_and_preserves_mates(self):
         if not bundled_library():
             self.skipTest('CV1 模型库未安装')

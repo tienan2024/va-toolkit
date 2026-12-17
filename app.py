@@ -1952,6 +1952,7 @@ def main():
     from toolbox import ToolboxWindow
     window = ToolboxWindow()
     window.show()
+    QTimer.singleShot(900, window, window.start_pet)
     QTimer.singleShot(1800, window.updates.startup)
     QTimer.singleShot(2200, window.guide.enable)
     if args.recipe:

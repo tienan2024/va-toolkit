@@ -70,10 +70,14 @@ def _diff_html(result):
 
 class ScriptAssistant(QWidget):
     """A candidate is valid only for the exact form and target that created it."""
+    petRequested = Signal()
+    activityChanged = Signal()
+
     def __init__(self, page):
         super().__init__(page)
         self.page = page
         self.job = None
+        self.problem = ''
         self.candidate = self.undo_pair = self.before = None
         self.tick = 0
         self.clock = QTimer(self, interval=48)
@@ -97,6 +101,10 @@ class ScriptAssistant(QWidget):
         self.status.setWordWrap(True)
         intro.addWidget(self.status)
         header.addLayout(intro, 1)
+        self.pet_button = QPushButton('桌面宠物')
+        self.pet_button.setToolTip('在桌面显示宠物并展开对话')
+        self.pet_button.clicked.connect(self.petRequested.emit)
+        header.addWidget(self.pet_button)
         self.install = QPushButton('安装技能')
         self.install.setToolTip('安装或更新当前用户的 va-toolkit 技能，供外部 Codex 会话调用')
         self.install.clicked.connect(self.install_current)
@@ -176,6 +184,7 @@ class ScriptAssistant(QWidget):
         self.welcome()
 
     def mode(self, state):
+        self.display_mode = state
         for w in self.inputs:
             w.setVisible(state == 'input')
         for w in self.steps:
@@ -211,12 +220,14 @@ class ScriptAssistant(QWidget):
         self.sync_state()
 
     def welcome(self):
+        self.problem = ''
         self.mode('input')
         self.timeline(0)
         self.status.setText('告诉我想改的规则，我会先生成对比并试跑。')
         self.detail.setHtml('<b>可以这样改</b><br><br>把标签归到另一种次品分类，或只调整某一路 AI。'
                             '<br>新增独立检测信号，调整输出顺序，或停用 AI 并保留端口。'
                             '<br><br>采用后只更新当前表单。暂存、应用到 SOL 和另存均由你决定。')
+        self.activityChanged.emit()
 
     def install_current(self):
         try:
@@ -258,8 +269,9 @@ class ScriptAssistant(QWidget):
             self.undo_pair = None
             self.undo.setEnabled(False)
             self.undo.hide()
-            if self.view.isVisibleTo(self):
+            if self.display_mode == 'adopted':
                 self.welcome()
+        self.activityChanged.emit()
 
     def drop_candidate(self):
         if self.candidate:
@@ -278,6 +290,7 @@ class ScriptAssistant(QWidget):
             self.stop.setText('停止' + '·' * (1+(self.tick//9)%3))
 
     def timeline(self, active):
+        self.phase_index = active
         self.steps[-1].setText('已采用' if active==6 else '待确认')
         for i, label in enumerate(self.steps, 1):
             background, color = ('#E9EFF5','#566B81')
@@ -292,6 +305,7 @@ class ScriptAssistant(QWidget):
             self.job.cancel.set()
             self.stop.setEnabled(False)
             self.status.setText('正在停止，已完成的结果不会写入表单。')
+            self.activityChanged.emit()
             return
         text = self.prompt.toPlainText().strip()
         if not text or len(text) > 2000:
@@ -303,29 +317,32 @@ class ScriptAssistant(QWidget):
     def import_review(self):
         path, _ = QFileDialog.getOpenFileName(self,'导入脚本修改单','','修改单 (*.json)')
         if path:
-            try:
-                review = load_review(Path(path))
-            except (ValueError, OSError) as exc:
-                self.status.setText('无法导入，请检查修改单。')
-                self.detail.setPlainText(str(exc))
-                self.drop_candidate()
-                return
-            self.prompt.clear()
-            self.start(review=review)
+            self.open_review_file(path)
+
+    def open_review_file(self, path):
+        if self.page.is_busy() or self.candidate is not None:
+            return
+        try:
+            review = load_review(Path(path))
+        except (ValueError, OSError):
+            self.failure('无法读取修改单，请检查文件格式和内容。')
+            return
+        self.prompt.clear()
+        self.start(review=review)
 
     def start(self, **source):
         if self.page.is_busy():
             self.status.setText('请先等待当前测试或 SOL 操作完成。')
+            self.activityChanged.emit()
             return
         self.drop_candidate()
+        self.problem = ''
         if self.page.previous is not None:
-            self.status.setText('当前使用导入的 USER CODE，已保留原脚本。')
-            self.detail.setPlainText('助手只编辑表格生成的规则。导入的自定义代码优先于表格，请手工核对并保存自定义代码。')
+            self.failure('已保留导入的 USER CODE。助手只编辑表格生成的规则，请手工核对自定义代码。')
             return
         config = self.page.refresh()
         if config is None:
-            self.status.setText('请先修正左侧产品配置。')
-            self.detail.setPlainText(self.page.message.text())
+            self.failure('请先修正产品配置。'+self.page.message.text())
             return
         self.before = self.state()
         self.job = RuleJob(config, source, self)
@@ -338,6 +355,8 @@ class ScriptAssistant(QWidget):
         self.detail.setPlainText(('你的需求\n'+source['request']+'\n\n' if 'request' in source else '')+
                                  '已保留当前表单，接下来的操作均在副本中进行。')
         self.timeline(1)
+        self.status.setText('正在读取当前脚本规则')
+        self.activityChanged.emit()
         self.clock.start()
         self.job.start()
 
@@ -356,12 +375,15 @@ class ScriptAssistant(QWidget):
         self.timeline(phase)
         self.status.setText(text)
         self.detail.append(f'<p style="color:#566B81">0{phase}　{escape(text)}</p>')
+        self.activityChanged.emit()
 
     def failure(self, text):
+        self.problem = text
         self.mode('input')
         self.timeline(0)
         self.status.setText('脚本保持原样')
         self.detail.setPlainText(text)
+        self.activityChanged.emit()
 
     def ready(self, result):
         if self.before != self.state() or self.job.cancel.is_set():
@@ -383,6 +405,7 @@ class ScriptAssistant(QWidget):
         self.lock_controls(False)
         self.sync_state()
         self.accept.setEnabled(self.candidate is not None)
+        self.activityChanged.emit()
 
     def adopt(self):
         if self.page.is_busy() or not self.candidate:
@@ -402,6 +425,7 @@ class ScriptAssistant(QWidget):
         self.undo.setEnabled(True)
         self.timeline(6)
         self.status.setText('已更新当前表单和 C#。尚未暂存或写入 SOL。')
+        self.activityChanged.emit()
         self.page.notify('已采用助手修改。请核对脚本，再按需暂存或应用到 SOL。')
         # Make the change visible in the actual editor, including below the fold.
         old = self.before[1]

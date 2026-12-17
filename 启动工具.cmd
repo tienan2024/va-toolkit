@@ -1,6 +1,10 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+if exist "release\8.1.1\VAToolkit\VAToolkit.exe" (
+  start "" "release\8.1.1\VAToolkit\VAToolkit.exe"
+  exit /b
+)
 if exist "release\8.1.0\VAToolkit\VAToolkit.exe" (
   start "" "release\8.1.0\VAToolkit\VAToolkit.exe"
   exit /b

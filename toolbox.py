@@ -1,4 +1,4 @@
-"""Unified VA Toolkit shell; all tools share one process and one window."""
+"""Unified toolkit and its optional, separately floating desktop companion."""
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QTimer
@@ -185,6 +185,32 @@ class ToolboxWindow(QMainWindow):
         self.updates = UpdateController(self)
         self.guide = Walkthrough(self)
         self.pages.currentChanged.connect(self.guide.page_changed)
+        self.pet = None
+        self.script.assistant.petRequested.connect(self.open_pet)
+
+    def start_pet(self):
+        # Called only by the interactive entry point, after the main window is ready.
+        from appearance import appearance_settings
+        if self.isVisible() and appearance_settings().value('ui/petEnabled', True, type=bool):
+            self.set_pet_visible(True)
+
+    def set_pet_visible(self, visible):
+        if visible:
+            if self.pet is None:
+                from desktop_pet import DesktopPet
+                self.pet = DesktopPet(self)
+            self.pet.configure()
+            self.pet.show()
+        elif self.pet is not None:
+            self.pet.hide()
+
+    def open_pet(self):
+        try:
+            save_preferences(petEnabled=True)
+        except OSError as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+        self.set_pet_visible(True)
+        self.pet.open_dialog()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -224,13 +250,15 @@ class ToolboxWindow(QMainWindow):
             motion = dialog.motion.isChecked()
             try:
                 save_preferences(theme=key, toolOrder=order, sorting=sorting, motion=motion,
-                                 portrait=dialog.portrait_path)
+                                 portrait=dialog.portrait_path, petEnabled=dialog.pet_enabled.isChecked())
             except OSError as exc:
                 QMessageBox.warning(self, '系统设置', str(exc))
                 return
             self.tools.sorting = sorting
             self.tools.motion = motion
             self.tools.set_order(order)
+            self.script.assistant.refresh_avatar()
+            self.set_pet_visible(dialog.pet_enabled.isChecked())
             if key != current:
                 self.setProperty('vtTheme', key)
                 self.setStyleSheet(STYLESHEETS[key])
@@ -393,5 +421,7 @@ class ToolboxWindow(QMainWindow):
             self.shipping.flush_draft()
             self.annotation.receiver.stop()
             self.script.variables.clear_session_password()
+            if getattr(self, 'pet', None) is not None:
+                self.pet.shutdown()
             if hasattr(self,'diagnostic_dialog'):self.diagnostic_dialog.close()
             event.accept()

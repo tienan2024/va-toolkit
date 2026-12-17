@@ -7,12 +7,13 @@ if ($LASTEXITCODE -ne 0 -or $vtVersion -notmatch '^\d+\.\d+\.\d+$') { throw "无
 $vtDefaultRelease = -not $DistPath
 if ($vtDefaultRelease) { $DistPath = Join-Path 'release' $vtVersion }
 $vtDistFolder = if ([IO.Path]::IsPathRooted($DistPath)) { [IO.Path]::GetFullPath($DistPath) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $DistPath)) }
-$vtZipName = "VTStudioToolbox-$vtVersion-windows-x64.zip"
+$vtZipName = "VAToolkit-$vtVersion-windows-x64.zip"
 $vtZipPath = Join-Path $vtDistFolder $vtZipName
-if ($vtDefaultRelease -and (Test-Path -LiteralPath $vtZipPath)) {
+if ((Test-Path -LiteralPath (Join-Path $vtDistFolder 'latest.json.sig')) -or
+    ($vtDefaultRelease -and (Test-Path -LiteralPath $vtZipPath))) {
     throw "正式包 $vtZipName 已存在。发布新版请更新 engine.VERSION，试构建可指定 -DistPath。"
 }
-$vtPortableFolder = Join-Path $vtDistFolder 'VTStudioToolbox'
+$vtPortableFolder = Join-Path $vtDistFolder 'VAToolkit'
 $vtCadSource = Join-Path $PSScriptRoot 'assets/station-cad/cv1.vtmodels.gz'
 $vtCadParts = Join-Path $PSScriptRoot 'assets/station-cad/cv1-parts.zip'
 $vtCadSheet = Join-Path $PSScriptRoot 'assets/station-cad/installation-a4.slddrt'
@@ -49,7 +50,7 @@ $vtVerificationFolder = if ([IO.Path]::IsPathRooted($VerificationPath)) { [IO.Pa
 New-Item -ItemType Directory -Path $vtVerificationFolder -Force | Out-Null
 $vtReportPath = Join-Path $vtVerificationFolder 'portable_smoke.json'
 '{"status":"pending"}' | Set-Content -LiteralPath $vtReportPath -Encoding UTF8
-$vtPortableExe = Join-Path $vtPortableFolder 'VTStudioToolbox.exe'
+$vtPortableExe = Join-Path $vtPortableFolder 'VAToolkit.exe'
 $vtCheck = Start-Process -FilePath $vtPortableExe -ArgumentList @('--verify-package', ('"{0}"' -f $vtReportPath)) -WindowStyle Hidden -PassThru -Wait
 $vtReport = Get-Content -LiteralPath $vtReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $vtReport.script_sol_main_workflow -or -not $vtReport.script_editable_ports -or -not $vtReport.script_variable_groups -or -not $vtReport.sol_readonly_ports) {
@@ -67,7 +68,7 @@ if (-not $vtReport.startup_single_window -or -not $vtReport.annotation_bridge_re
     -not $vtReport.camera_page_presets -or -not $vtReport.camera_editable_line_source -or
     -not $vtReport.camera_read_compare_write_workflow -or -not $vtReport.camera_auto_device_model -or -not $vtReport.camera_model_presets -or
     -not $vtReport.camera_io_preset_layout -or -not $vtReport.camera_mfa_import -or -not $vtReport.camera_save_delay -or
-    -not $vtReport.global_diagnostics) { throw "SOL自动应用资源或相机页诊断失败。" }
+    -not $vtReport.global_diagnostics -or -not $vtReport.ota_signature_runtime) { throw "SOL自动应用资源或相机页诊断失败。" }
 if ($vtCheck.ExitCode -ne 0 -or $vtReport.status -ne 'passed' -or -not $vtReport.frozen -or -not $vtReport.shipping_excel_export -or -not $vtReport.station_diagram_export -or
     ([bool]$vtReport.station_cad_library -ne [bool]$IncludeStationCad) -or
     $vtReport.rgb_preview_mode -ne 'RGB' -or $vtReport.rgb_bmp_bits -ne 24 -or
@@ -83,31 +84,17 @@ if ($vtCheck.ExitCode -ne 0 -or $vtReport.status -ne 'passed' -or -not $vtReport
     -not $vtReport.script_csharp_highlight) {
     throw "便携版启动/预览/导出验证失败，详情：$vtReportPath"
 }
-$vtCliExe = Join-Path $vtPortableFolder 'VTStudioCLI.exe'
+$vtCliExe = Join-Path $vtPortableFolder 'VAToolkitCLI.exe'
 $vtCliInfoText = & $vtCliExe info
 if ($LASTEXITCODE -ne 0) { throw "CLI 启动失败。" }
 $vtCliInfo = $vtCliInfoText | ConvertFrom-Json
 if (-not $vtCliInfo.ok -or -not $vtCliInfo.data.headless -or 'RGB' -notin $vtCliInfo.data.defect_input_modes -or -not $vtCliInfo.data.multi_ng_pool) { throw "CLI 返回格式不符合契约。" }
 $vtCliInfoText | Set-Content -LiteralPath (Join-Path $vtVerificationFolder 'portable_cli_info.json') -Encoding UTF8
-$vtTempZip = Join-Path $vtDistFolder (".$vtZipName." + [guid]::NewGuid().ToString('N') + '.tmp')
-try {
-    & $Python -X utf8 -m zipfile -c $vtTempZip $vtPortableFolder
-    if ($LASTEXITCODE -ne 0) { throw "便携版 ZIP 打包失败。" }
-    $vtHash = (Get-FileHash -LiteralPath $vtTempZip -Algorithm SHA256).Hash.ToLowerInvariant()
-    Move-Item -LiteralPath $vtTempZip -Destination $vtZipPath -Force
-    "$vtHash  $vtZipName" | Set-Content -LiteralPath (Join-Path $vtDistFolder 'SHA256SUMS.txt') -Encoding ASCII
-    $vtManifest = [ordered]@{
-        schema = 'vt-studio-update/1'
-        version = $vtVersion
-        filename = $vtZipName
-        size = (Get-Item -LiteralPath $vtZipPath).Length
-        sha256 = $vtHash
-    }
-    $vtManifest | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $vtDistFolder 'latest.json') -Encoding ASCII
-} finally {
-    if (Test-Path -LiteralPath $vtTempZip) { Remove-Item -LiteralPath $vtTempZip }
-}
+if ($vtReport.product_name -ne 'VA Toolkit' -or $vtCliInfo.data.tool -ne 'VA Toolkit' -or
+    $vtCliInfo.data.version -ne $vtVersion -or $vtReport.tool_version -ne $vtVersion) { throw "软件名称或版本不一致。" }
+& $Python -X utf8 (Join-Path $PSScriptRoot 'packaging/make-release.py') $vtDistFolder
+if ($LASTEXITCODE -ne 0) { throw "生成便携包和兼容升级包失败。" }
 Write-Output "版本压缩包：$vtZipPath"
 Write-Output "工具箱实际运行验证通过：Qt 导入、灰度/RGB 合成与掩膜、24 位 BMP、RGB 配方、VT Studio 原核心转换、模块间底图传递。"
-Write-Output "AI 命令行入口实际运行验证通过：VTStudioCLI.exe info。"
+Write-Output "AI 命令行入口实际运行验证通过：VAToolkitCLI.exe info。"
 Write-Output "便携程序：$vtPortableExe"

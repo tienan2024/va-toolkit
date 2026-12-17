@@ -28,7 +28,7 @@ PARTS = {
     'base': ('安装底座', (420, 300, 20), (0, 0, -10)),
 }
 OPTICAL = frozenset(('camera', 'bar', 'ring', 'backlight'))
-VIEW_LABELS = {'side': '侧视 X/Z', 'top': '俯视 X/Y', 'axon': '立体示意'}
+VIEW_LABELS = {'side': '正视 X/Z', 'top': '俯视 X/Y', 'axon': '轴测图'}
 
 
 class DiagramError(ValueError):

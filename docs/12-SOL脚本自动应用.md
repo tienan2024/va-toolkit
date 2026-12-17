@@ -1,6 +1,16 @@
 # SOL 脚本自动应用
 
-最后更新：2026-12-02
+最后更新：2026-12-14
+
+## 自动关联 AI（7.22.19）
+
+GUI 的「待关联」只表示拟新增。确认应用后重新读取方案并核对计划，使用 VM 的 RelateIO 将判断 NIfResult 关联到 int 输入，将检测 ClassName(All) 关联到 string 输入。避免把数值型 ClassLabel 当成类别名称。只补启用且端口对完整匹配的订阅，不覆盖其他来源，不修改执行连线。先注册动态端口再导入编译。自动应用不检查判断公式是否符合 0 异常、1 正常，交付前仍需用实际帧确认。
+
+新订阅通过 SDK 另存验证后，保留原 VmServer.xml 头和其他内容，仅在 ModuleSubscribe 中追加核对过的订阅。除目标模块帧和有新增订阅的 XML 外，其他 ZIP 记录保持原样。封装后核对原始元数据与仅增指定订阅的预期结构，再独立重载验证 RelateIO、端口和整组索引。不一致不交付。added_bindings 列出新增项，有新增时 bindings_unchanged 为 false。原有订阅不变。未增加关联时仍只替换目标模块帧。
+
+## 多路判定和端口补齐（7.22.18）
+
+应用预览列出每组 AI 的名称、启停状态、判定与标签端口。未配置的标准编号 AI 端口会阻止直接应用，请先导入模块变量。配置中缺少上游端口的检测路会单独停用，生成的副本补齐端口，完整的检测路继续参与判定。未自动关联的新增端口没有上游关联。在 VM 绑定判定信号及 ClassName(All) 后，重新启用该路并再次应用。已有同名端口是否已绑定需在 VM 中核实。
 
 应用对话框打开后在后台搜索 VisionMaster 安装目录。搜索时可手工选择，自动结果只填入仍为空白的目录字段。
 
@@ -16,7 +26,7 @@
 
 输入/输出同名同类型时保留原上游/下游绑定，不删除原变量。7.18.3允许五项固定输入和四项标准输出缺失，预览明确列出新增项，按当前模板的实际端口名补齐；已有输出可为目标四项的子集，未知额外输出仍拒绝，避免下游读取旧值。已有同名异类型仍拒绝，产品独立XXXResult缺失仍不能猜测上游；可先用“使用此模块变量”导入实际信号再配置规则。
 
-aiResult或Label_name任一缺失时自动关闭当前生成代码的AI判定，避免未绑定的默认0或空标签参与结果；如后续确需AI，先在VM完成对应绑定，再启用生成器AI开关。其余新增固定输入同样保持未绑定，不填造NGtype、速度和存图阈值。端口补齐及原生编译通过不代表工位输入配置完成或检测流程通过。
+未自动关联时，单路配置中 aiResult 或 Label_name 任一缺失时自动关闭当前生成代码的 AI 判定，避免未绑定的默认0或空标签参与结果；如后续确需AI，先在VM完成对应绑定，再启用生成器AI开关。其余新增固定输入同样保持未绑定，不填造NGtype、速度和存图阈值。端口补齐及原生编译通过不代表工位输入配置完成或检测流程通过。
 
 应用或离线测试期间，顶部SOL路径/打开/流程/模块/应用区域与配置一起锁定，完成/失败后恢复；应用时禁用配置和目标编辑，后台显示阶段；完成/失败后恢复操作。关闭主窗口会等待任务完成。请先保存并关闭VisionMaster，避免其与SDK同时使用安装目录下的脚本编译环境。工具箱应用任务使用跨进程互斥锁，不中断用户其他进程。SDK阶段每次最多120秒，异常不交付方案；磁盘失败会删除本次创建的不完整输出。
 
@@ -28,7 +38,7 @@ aiResult或Label_name任一缺失时自动关闭当前生成代码的AI判定，
 
 ZIP外层依据[PKWARE APPNOTE](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT)的标准目录格式：中央目录固定头46字节，其local header相对位置字段在+42；只更新该4字节offset，其他非目标中央目录字节保留。检查单卷、数量、局部头及中央目录名称、压缩块边界、EOCD目录边界、尾部comment和文件终点；最多30000条目、文件不超过2GB。未知ZIP64中央目录/EOCD、分卷、自解压前缀、扩展尾部均明确拒绝，不尝试自动修复。原文件已有的局部ZIP64 extra可作为不透明局部头保留，不等于允许新建ZIP64中央目录。
 
-除完整外层记录长度、非目标模块记录逐字节一致、VmServer拓扑/绑定一致及目标完整UTF-8源码外，最终校验还逐项核对非目标local record SHA-256和中央目录原始字节（仅排除offset）、CRC/长度、名称、加密标志、压缩方式、DOS日期、extra、comment、属性及版本需求。原目标中央目录版本需求小于45时，不允许新目标升到45及以上。仅CRC一致不再作为容器保留证据；不符不交付。成功结果兼容附加non_target_archive_raw_preserved=true、preserved_zip_entries，表示非目标ZIP条目原始表示通过核验，不表示VM界面布局已实际验证。
+除完整外层记录长度、非目标模块记录逐字节一致、VmServer 拓扑和原有绑定一致及目标完整UTF-8源码外，最终校验还逐项核对非目标local record SHA-256和中央目录原始字节（仅排除offset）、CRC/长度、名称、加密标志、压缩方式、DOS日期、extra、comment、属性及版本需求。原目标中央目录版本需求小于45时，不允许新目标升到45及以上。仅CRC一致不再作为容器保留证据；不符不交付。成功结果兼容附加non_target_archive_raw_preserved=true、preserved_zip_entries，表示非目标ZIP条目原始表示通过核验，不表示VM界面布局已实际验证。
 
 封装副本再由独立SDK进程重新加载、检查端口并另存验证文件；确认源码仍在后才独占创建最终新文件。SDK重载后的全量另存只用于核验，不作为交付文件。原文件SHA-256在前后核对。SDK加载/编译成功不等于现场相机、通信、模型及检测结果验证通过。
 
@@ -39,7 +49,7 @@ ZIP外层依据[PKWARE APPNOTE](https://pkware.cachefly.net/webdocs/casestudies/
 ## CLI
 
 ```powershell
-VTStudioCLI.exe script-apply --sol input.sol --module-id 9 --config product.json --output output-new.sol --vm-apps "D:\VM\VisionMaster4.4.0\Applications" --password-stdin
+VAToolkitCLI.exe script-apply --sol input.sol --module-id 9 --config product.json --output output-new.sol --vm-apps "D:\VM\VisionMaster4.4.0\Applications" --password-stdin
 ```
 
 加密方案的密码从stdin单行读取；不提供--password参数。非加密方案省略--password-stdin，不交互提问。--config缺省为示例产品，--preserve-from可保留已有脚本两个USER CODE区。返回输出路径、目标ID、原生compile结果、reloaded/source_verified/other_records_unchanged/bindings_unchanged/source_unchanged及flows_run=false；不覆盖，失败退出1，参数错误退出2。

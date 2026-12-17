@@ -85,10 +85,18 @@ class SharedControlTests(unittest.TestCase):
         try:
             for page in range(4):
                 window.select_page(page);self.app.processEvents()
-                for spin in window.pages.widget(page).findChildren(QAbstractSpinBox):
-                    if not spin.isVisible() or spin.buttonSymbols()!=QAbstractSpinBox.ButtonSymbols.NoButtons:continue
-                    checked+=1;edit=spin.lineEdit().geometry()
-                    self.assertGreater(edit.width()*2,spin.width(),f'page {page} {spin.text()!r}: text area {edit.getRect()}')
+                # The default material tab hides the synthesis spin boxes.
+                tabs = window.defect.controls if page == 1 else None
+                visited = set()
+                for tab in range(tabs.count() if tabs is not None else 1):
+                    if tabs is not None:
+                        tabs.setCurrentIndex(tab)
+                        self.app.processEvents()
+                    for spin in window.pages.widget(page).findChildren(QAbstractSpinBox):
+                        if spin in visited or not spin.isVisible() or spin.buttonSymbols()!=QAbstractSpinBox.ButtonSymbols.NoButtons:continue
+                        visited.add(spin)
+                        checked+=1;edit=spin.lineEdit().geometry()
+                        self.assertGreater(edit.width()*2,spin.width(),f'page {page}, tab {tab} {spin.text()!r}: text area {edit.getRect()}')
             self.assertGreaterEqual(checked,10)
         finally:window.close();self.app.processEvents()
 

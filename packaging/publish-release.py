@@ -1,0 +1,171 @@
+"""Publish one verified public build to the existing Hangzhou OTA mirror and website."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import urlsplit
+from uuid import uuid4
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from engine import VERSION
+from first_launch import INTRO_URL
+from update_service import (DEFAULT_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, _get, _read,
+                            _mirror_release, _verify_manifest, version_tuple)
+
+BASE = DEFAULT_MIRROR
+HOST = 'root@' + urlsplit(BASE).hostname
+REMOTE = '/srv/vt-studio-ota'
+SLUG = urlsplit(INTRO_URL).path.rstrip('/').split('/')[-1]
+SITE = ROOT / 'website' / 'vt-studio'
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def verify_stream(stream, size, digest):
+    checksum = sha256()
+    count = 0
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+        count += len(block)
+        require(count <= size, 'Unexpected package size')
+        checksum.update(block)
+    require(count == size and checksum.hexdigest() == digest, 'ZIP size or hash mismatch')
+
+
+def public_build(key):
+    folder = ROOT / 'release' / f'{VERSION}-public-ota'
+    smoke = ROOT / 'verification' / folder.name / 'portable_smoke.json'
+    report = json.loads(smoke.read_bytes())
+    require(report['tool_version'] == VERSION and report['status'] == 'passed'
+            and report['frozen'] and report['station_cad_library'] is False, 'Public build not verified')
+    require(report.get('product_name') == 'VA Toolkit', 'Unexpected product')
+    archive = folder / f'VTStudioToolbox-{VERSION}-windows-x64.zip'
+    portable = folder / f'VAToolkit-{VERSION}-windows-x64.zip'
+    for bundle in (archive, portable):
+        with zipfile.ZipFile(bundle) as z:
+            for name in z.namelist():
+                path = '/' + name.replace(chr(92), '/').lower()
+                require(not any(part in path for part in ('/station-cad/', '/secrets/', '/verification/',
+                    '/diagnostics/', '/.git/', '/outputs/', '/.env')) and not path.endswith(
+                    ('.sol', '.pem', '.key', '.mfs', '.mfa', '.pfx', '.sldprt', '.sldasm', '.slddrw',
+                     '.jks', '.keystore', '.vtmodels.gz', '.slddrt', '.log')),
+                    f'Private asset in public archive: {name}')
+    manifest, sig = folder / MANIFEST_FILE, folder / SIGNATURE_FILE
+    raw = manifest.read_bytes()
+    download = json.loads(raw)['portable']
+    require(download['filename'] == portable.name, 'Wrong portable archive')
+    with portable.open('rb') as f:
+        verify_stream(f, download['size'], download['sha256'])
+    if not sig.exists():
+        subprocess.run([sys.executable, ROOT / 'packaging/sign-update.py', manifest, '--key', key], check=True)
+    require(raw == manifest.read_bytes(), 'Manifest changed during signing')
+    version, filename, size, digest = _verify_manifest(raw, sig.read_bytes())
+    require(version == VERSION and filename == archive.name, 'Wrong signed build')
+    with archive.open('rb') as f:
+        verify_stream(f, size, digest)
+    return archive, manifest, sig, size, digest, portable, download
+
+
+def site_command(exe, *args):
+    result = subprocess.run([exe, *args, '--json'], stdout=subprocess.PIPE)
+    reply = json.loads(result.stdout)
+    require(result.returncode == 0 and reply['ok'], str(reply.get('error')))
+    return reply['data']
+
+
+def website(exe, download):
+    sites = site_command(exe, 'list', '--status', 'live')['sites']
+    require(any(s['slug'] == SLUG and urlsplit(s['url']).hostname == urlsplit(BASE).hostname
+                for s in sites), 'Original site not found on the configured server')
+    index = SITE / 'index.html'
+    html = index.read_text('utf-8')
+    old = re.search(r'class="version">(\d+\.\d+\.\d+) ', html).group(1)
+    require(version_tuple(old) <= version_tuple(VERSION), 'Website already ahead')
+    if old != VERSION:
+        html = html.replace(f'v={old}"', f'v={VERSION}"').replace(f'{old} 便携版', f'{VERSION} 便携版')
+        html = html.replace(f'{BASE}/{old}/VAToolkit-{old}-', f'{BASE}/{VERSION}/VAToolkit-{VERSION}-')
+    require(html.count(f'href="{download}"') == 2, 'Review both website download links')
+    index.write_text(html, 'utf-8')
+
+    def published():
+        with _get(INTRO_URL, INTRO_URL.rstrip('/')) as response:
+            return response.read(2_000_000).decode('utf-8').replace('\r\n', '\n') == html
+
+    if not published():
+        site_command(exe, 'update', '--site', SLUG, '--source', SITE)
+        require(published(), 'Check published page before retrying')
+
+
+def publish(args):
+    archive, manifest, sig, size, digest, portable, download = public_build(args.key)
+    previous = _mirror_release(BASE, '0.0.0')
+    require(previous and version_tuple(previous.version) <= version_tuple(VERSION), 'Mirror is ahead')
+    raw = manifest.read_bytes()
+    if previous.version == VERSION:
+        require(previous.manifest == raw, 'Version already published with different contents')
+    options = ['-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
+               '-o', f'UserKnownHostsFile="{args.known_hosts.resolve().as_posix()}"', '-i', args.identity]
+
+    def ssh(command):
+        return subprocess.check_output(['ssh', *options, HOST, 'set -eu; ' + command]).decode().strip()
+
+    # Use a private directory on the same filesystem, never a partial public ZIP.
+    stage = '/srv/.vt-release-' + uuid4().hex
+    target = f'{REMOTE}/{VERSION}'
+    current = f'{REMOTE}/{MANIFEST_FILE}'
+    if previous.version != VERSION:
+        ssh(f'mkdir -m 700 {stage}; mkdir {stage}/files')
+        try:
+            if ssh(f'if test -d {target}; then echo exists; fi') != 'exists':
+                print('Uploading', archive.name, size, flush=True)
+                subprocess.run(['scp', *options, archive.name, portable.name, sig.name, HOST + ':' + stage + '/files/'],
+                               cwd=archive.parent, check=True)
+                ssh(f'cd {stage}/files; chmod 644 {archive.name} {portable.name} {sig.name}; '
+                    f'echo "{digest}  {archive.name}" | sha256sum -c -; '
+                    f'echo "{download["sha256"]}  {portable.name}" | sha256sum -c -; '
+                    f'echo "{sha256(sig.read_bytes()).hexdigest()}  {sig.name}" | sha256sum -c -; '
+                    f'mv -Tn {stage}/files {target}')
+            subprocess.run(['scp', *options, manifest.name, HOST + ':' + stage + '/'], cwd=archive.parent, check=True)
+            verify_public(archive.name, sig, size, digest, download)
+            # Compare and swap under a shared release lock. A concurrent publisher wins.
+            ssh(f'exec 9>{REMOTE}.lock; flock -x 9; '
+                f'echo "{sha256(previous.manifest).hexdigest()}  {current}" | sha256sum -c -; '
+                f'echo "{sha256(raw).hexdigest()}  {stage}/{manifest.name}" | sha256sum -c -; '
+                f'chmod 644 {stage}/{manifest.name}; mv -T {stage}/{manifest.name} {current}')
+        finally:
+            ssh(f'rm -f {stage}/{manifest.name} {stage}/files/{archive.name} {stage}/files/{portable.name} {stage}/files/{sig.name}; '
+                f'if test -d {stage}/files; then rmdir {stage}/files; fi; rmdir {stage}')
+    else:
+        verify_public(archive.name, sig, size, digest, download)
+    live = _mirror_release(BASE, '0.0.0')
+    require(live and live.manifest == raw, 'Check live manifest')
+    print('Verified OTA', live.url, live.size, live.digest, flush=True)
+    manual_url = f'{BASE}/{VERSION}/{portable.name}'
+    print('Verified portable', manual_url, download['size'], download['sha256'], flush=True)
+    website(args.site_manager, manual_url)
+    print('Verified website', INTRO_URL)
+
+
+def verify_public(filename, sig, size, digest, download):
+    prefix = f'{BASE}/{VERSION}/'
+    require(_read(prefix + sig.name, 64, BASE) == sig.read_bytes(), 'Public signature mismatch')
+    print('Verifying full HTTPS download', flush=True)
+    for name, count, checksum in ((filename, size, digest),
+                                  (download['filename'], download['size'], download['sha256'])):
+        print('Checking', name, flush=True)
+        with _get(prefix + name, BASE) as response:
+            verify_stream(response, count, checksum)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('key', 'identity', 'known-hosts', 'site-manager'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    publish(parser.parse_args())

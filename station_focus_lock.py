@@ -129,6 +129,28 @@ def lock_focus(diagram, models, selected=None):
     return maintain_focus(replace(diagram, focus=target, focus_locked=locked), models)
 
 
+def edit_at_focus(diagram, ident, models, key, value):
+    """Treat the clicked optical dimension as a constraint about the common target.
+
+    Do not align by rotation first: that would silently change the other reading.
+    Commit the new lock only if the entire chain can realize the requested pose.
+    """
+    if key not in ('distance', 'degrees') or not math.isfinite(value) or value <= 0:
+        raise DiagramError('请输入大于 0 的角度或距离。')
+    if key == 'degrees' and value > 90:
+        raise DiagramError('对料面角度不能超过 90°。')
+    if key == 'distance' and value > 1_000_000:
+        raise DiagramError('沿光轴距离不能超过 1 000 000 mm。')
+    surface = reference_surface(diagram.parts, diagram.focus)
+    part = next((p for p in diagram.parts if p.id == ident and p.kind in OPTICAL), None)
+    if not part or not aiming(part, surface):
+        raise DiagramError('请先选中朝向料面的相机或光源。')
+    if ident not in diagram.focus_locked:
+        focus = diagram.focus or FocusTarget(surface.id if surface else None, 0, 0)
+        diagram = replace(diagram, focus=focus, focus_locked=(*diagram.focus_locked, ident))
+    return edit_locked_optics(diagram, ident, models, key, value)
+
+
 def edit_locked_optics(diagram, ident, models, key, value):
     surface = reference_surface(diagram.parts, diagram.focus)
     part = next(p for p in diagram.parts if p.id == ident)

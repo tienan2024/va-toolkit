@@ -1,6 +1,62 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+if exist "release\8.1.0\VAToolkit\VAToolkit.exe" (
+  start "" "release\8.1.0\VAToolkit\VAToolkit.exe"
+  exit /b
+)
+if exist "release\8.0.3\VAToolkit\VAToolkit.exe" (
+  start "" "release\8.0.3\VAToolkit\VAToolkit.exe"
+  exit /b
+)
+if exist "release\8.0.1\VAToolkit\VAToolkit.exe" (
+  start "" "release\8.0.1\VAToolkit\VAToolkit.exe"
+  exit /b
+)
+if exist "release\8.0.0\VAToolkit\VAToolkit.exe" (
+  start "" "release\8.0.0\VAToolkit\VAToolkit.exe"
+  exit /b
+)
+if exist "release\7.22.21\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.21\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.20\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.20\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.19\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.19\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.18\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.18\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.17\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.17\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.16\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.16\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.15\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.15\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.14\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.14\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.13\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.13\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
+if exist "release\7.22.12\VTStudioToolbox\VTStudioToolbox.exe" (
+  start "" "release\7.22.12\VTStudioToolbox\VTStudioToolbox.exe"
+  exit /b
+)
 if exist "release\7.22.11\VTStudioToolbox\VTStudioToolbox.exe" (
   start "" "release\7.22.11\VTStudioToolbox\VTStudioToolbox.exe"
   exit /b

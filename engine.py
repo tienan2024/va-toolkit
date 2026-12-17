@@ -20,7 +20,11 @@ from PIL import Image, ImageDraw, ImageFilter
 from vt_file_menu import update_converted_annotations
 from vt_xml import write_vt_xml
 
-VERSION = "7.22.11"
+VERSION = "8.1.0"
+PRODUCT_NAME = "VA Toolkit"
+PRODUCT_TITLE = PRODUCT_NAME + " · 视觉与自动化工具箱"
+DEFAULT_OUTPUT_SUFFIX = "_制作缺陷"
+MAX_OUTPUT_SUFFIX = 40
 MAX_ROI_REGIONS = 64
 MAX_TOTAL_SAMPLES = 100_000
 SCHEMA = "vt-defect-lab/1"
@@ -198,10 +202,12 @@ class Settings:
     total_samples: int = 0  # zero preserves the original per-OK count policy
     rois: tuple = ()  # Empty preserves legacy single-roi behavior.
     export_vt_xml: bool = True
+    output_suffix: str = DEFAULT_OUTPUT_SUFFIX
 
     def validate(self):
         if type(self.export_vt_xml) is not bool:
             raise SynthesisError('VT XML导出选项须为布尔值。')
+        normalize_output_suffix(self.output_suffix)
         if self.mode not in ("darken", "texture"):
             raise SynthesisError("不支持的合成方式。")
         numeric = [self.scale_min, self.scale_max, self.rotation, self.strength_min,
@@ -237,6 +243,30 @@ class Settings:
                 raise SynthesisError('多个允许范围须为0～1比例的有效矩形。')
 
 
+def normalize_output_suffix(value: str) -> str:
+    if not isinstance(value, str) or len(value) > MAX_OUTPUT_SUFFIX:
+        raise SynthesisError(f"文件名后缀须为不超过 {MAX_OUTPUT_SUFFIX} 字的文本。")
+    if re.search(r'[<>:"/\\|?*\x00-\x1f]', value):
+        raise SynthesisError("文件名后缀不能含路径分隔符、Windows 文件名禁用字符或控制字符。")
+    if not value.strip():
+        return DEFAULT_OUTPUT_SUFFIX
+    if value.endswith((" ", ".")):
+        raise SynthesisError("文件名后缀不能以空格或句点结尾。")
+    return value
+
+
+def sample_output_paths(base_path: Path, sequence: int, settings: Settings) -> tuple[str, dict]:
+    """Keep the BMP and every companion file on one common Windows-safe stem."""
+    safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base_path.stem)[:80]
+    suffix = normalize_output_suffix(settings.output_suffix)
+    name = f"{safe_stem}_{sequence:06d}{suffix}"
+    paths = {"image": f"images/{name}.bmp", "mask": f"masks/{name}.png",
+             "annotation": f"annotations/{name}.json"}
+    if settings.export_vt_xml:
+        paths["vt_xml"] = f"images/{name}.xml"
+    return name, paths
+
+
 def generation_counts(num_ok: int, settings: Settings) -> list[int]:
     settings.validate()
     if type(num_ok) is not int or num_ok < 1:
@@ -255,6 +285,11 @@ def settings_payload(settings: Settings):
         data.pop('rois')
     if settings.export_vt_xml:
         data.pop('export_vt_xml')
+    suffix = normalize_output_suffix(settings.output_suffix)
+    if suffix == DEFAULT_OUTPUT_SUFFIX:
+        data.pop('output_suffix')
+    else:
+        data['output_suffix'] = suffix
     return data
 
 
@@ -571,16 +606,12 @@ def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
                     sample_seed = settings.seed + done
                     output, mask, record = with_retries(lambda seed: synthesize(base, asset, settings, seed), sample_seed)
                     summary["retried_samples"] += "seed_retries" in record
-                    safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base_path.stem)[:80]
-                    name = f"{safe_stem}_syn_{done+1:06d}"
-                    record.update({"source_ok": str(base_path), "split_group": str(base_path),
-                                   "image": f"images/{name}.bmp", "mask": f"masks/{name}.png",
-                                   "annotation": f"annotations/{name}.json"})
+                    name, paths = sample_output_paths(base_path, done + 1, settings)
+                    record.update(source_ok=str(base_path), split_group=str(base_path), **paths)
                     output.save(run/record["image"], format="BMP")
                     mask.save(run/record["mask"], format="PNG")
                     if settings.export_vt_xml:
-                        record['vt_xml']=f'images/{name}.xml'
-                        write_vt_xml(run/record['vt_xml'],run/record['image'],record,mask)
+                        write_vt_xml(run/record["vt_xml"], run/record["image"], record, mask)
                     write_json(run/record["annotation"], record)
                     manifest.write(json.dumps(record, ensure_ascii=False)+"\n")
                     manifest.flush()

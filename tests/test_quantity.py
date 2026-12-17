@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from PIL import Image
 
@@ -63,6 +64,36 @@ class QuantityTests(unittest.TestCase):
             entries,settings,restored,_=load_pool_recipe(Path(result['run_dir'])/'recipe.json')
             self.assertEqual(settings.total_samples,2)
             self.assertEqual(restored,paths)
+
+    def test_default_and_custom_output_suffix_share_the_annotation_stem(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            base = root / '底图.bmp'
+            Image.new('L', (80, 70), 180).save(base)
+            entries = [PoolEntry('test', 'NG.bmp', self.asset)]
+            for suffix in ('', '_人工污点'):
+                settings = replace(self.settings, total_samples=2, output_suffix=suffix)
+                for result in (generate_batch([str(base)], self.asset, settings, str(root / 'out')),
+                               generate_pool_batch([str(base)], entries, settings, str(root / 'out'))):
+                    run = Path(result['run_dir'])
+                    records = [json.loads(line) for line in
+                               (run / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()]
+                    self.assertEqual(len(records), 2)
+                    for i, record in enumerate(records, 1):
+                        expected = f'底图_{i:06d}{suffix or "_制作缺陷"}'
+                        for field in ('image', 'vt_xml', 'mask', 'annotation'):
+                            file = run / record[field]
+                            self.assertTrue(file.is_file())
+                            self.assertEqual(file.stem, expected)
+                        xml = ET.parse(run / record['vt_xml'])
+                        self.assertEqual(Path(xml.findtext('_ImagePath')), run / record['image'])
+                    _, restored, _, _ = load_pool_recipe(run / 'recipe.json')
+                    self.assertEqual(restored.output_suffix, suffix or '_制作缺陷')
+
+    def test_output_suffix_rejects_path_and_invalid_names(self):
+        for value in ('../外部', '尾部.', 'A' * 41, '\\', '含?号'):
+            with self.subTest(value=value), self.assertRaisesRegex(SynthesisError, '文件名后缀'):
+                replace(self.settings, output_suffix=value).validate()
 
     def test_cancel_retains_requested_total_and_completed_count(self):
         with tempfile.TemporaryDirectory() as folder:

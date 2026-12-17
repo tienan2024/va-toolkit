@@ -10,15 +10,29 @@ import tempfile
 from script_templates import USER_SCRIPT, HARNESS
 
 SCHEMA='vt-script-product/1'
+MULTI_SCHEMA='vt-script-product/2'
 FIXED_INPUTS=[('aiResult','int'),('NGtype','string'),('Label_name','string'),('speed','int'),('起始存图速度','int')]
 OUTPUTS=[('outResult_index','string'),('NG_name','string'),('NG_imgName','string'),('NG_saveImg','int')]
 REGIONS=('IndependentJudge','LabelNormalize')
 KEYWORDS=set(('abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while').split())
 RESERVED=set(n for n,t in FIXED_INPUTS+OUTPUTS)|{'Process','Init','TryReadAiLabels','UseAi','AiLabelCapacity','nErrorCode','GetIntValue','GetStringValue','GetStringArrayValue','SetIntValue','SetStringValue'}
 INTERNAL_NAMES=set('UserScript ScriptMethods IProcessMethods Script System Array DateTime List Inputs Outputs Case LabelReadCalls types i aiNG labels labelsReadOK configError ngName hasFirstNG bits type isNG reason unmatched label finalName raw count result normalized values value label_count label_null label_read_status'.split())
+INTERNAL_NAMES.update('CollectAi aiSource labelPort aiErrors aiHits ai_faults'.split())
 
 
 def port_name(config,key):return config.get('ports',{}).get(key,key)
+
+
+def ai_sources(config):
+    """The first channel also owns the two legacy compatibility ports."""
+    return config.get('ai_sources', [dict(name='AI 1', enabled=True,
+        result=port_name(config,'aiResult'), labels=port_name(config,'Label_name'))])
+
+
+def extra_ports(config):
+    for index, source in enumerate(ai_sources(config)[1:], 2):
+        for field, kind in [('result','int'), ('labels','string')]:
+            yield f'ai:{index}:{field}', source[field], kind, source['name']
 
 
 def physical_inputs(config,data):
@@ -32,6 +46,48 @@ def rename_identifiers(source,mapping):
 
 
 class ScriptError(ValueError):pass
+
+
+def detect_ai_sources(inputs, configured=()):
+    """Pair indexed VM ports by suffix, never by their order in the SOL."""
+    # A custom pair is recognized only when both physical port names match.
+    ports={r['name']:r for r in inputs}
+    channels=[]
+    claimed=set()
+    for source in configured:
+        result,labels=source['result'],source['labels']
+        if result not in ports or labels not in ports:
+            continue
+        if ports[result]['type']!='int' or ports[result].get('array') or ports[labels]['type']!='string':
+            raise ScriptError('AI 输入类型不符：'+source['name'])
+        channels.append(dict(source))
+        claimed.update((result,labels))
+    pairs={}
+    for row in inputs:
+        if row['name'] in claimed:
+            continue
+        match=re.fullmatch(r'(aiResult|Label_name)(?:_?(\d+))?',row['name'],re.I)
+        if not match:
+            continue
+        suffix=match.group(2) or ''
+        field='result' if match.group(1).lower()=='airesult' else 'labels'
+        pair=pairs.setdefault(suffix,{})
+        if field in pair:
+            raise ScriptError('AI 端口编号有歧义，请手动配置：'+row['name'])
+        if (row['type'] != ('int' if field=='result' else 'string')
+                or (field=='result' and row.get('array'))):
+            raise ScriptError('AI 输入类型不符：'+row['name'])
+        pair[field]=row['name']
+    for suffix in sorted(pairs,key=lambda s:int(s) if s else -1):
+        pair=pairs[suffix]
+        stem='_' if any(re.search(r'_\d+$',v) for v in pair.values()) else ''
+        number=suffix or ('主路' if '1' in pairs else '1')
+        if 'AI '+number in {s['name'] for s in channels}:
+            number='端口 '+(suffix or '主路')
+        channels.append(dict(name='AI '+number,enabled=len(pair)==2,
+                             result=pair.get('result','aiResult'+stem+suffix),
+                             labels=pair.get('labels','Label_name'+stem+suffix)))
+    return channels
 
 
 def parse_ngtype(text):
@@ -60,7 +116,10 @@ def _text(value,field,limit=100):
 
 
 def validate_config(config):
-    if not isinstance(config,dict) or config.get('schema')!=SCHEMA:raise ScriptError('产品配置格式应为'+SCHEMA)
+    if not isinstance(config,dict) or config.get('schema') not in (SCHEMA,MULTI_SCHEMA):
+        raise ScriptError('无法识别产品配置格式。')
+    if config['schema']==MULTI_SCHEMA and 'ai_sources' not in config:
+        raise ScriptError('多路产品配置缺少 ai_sources。')
     c=dict(config);c['product']=_text(c.get('product'),'产品名')
     if not isinstance(c.get('use_ai'),bool):raise ScriptError('use_ai必须为布尔值。')
     types=c.get('types')
@@ -83,8 +142,32 @@ def validate_config(config):
         value=_text(row.get('value'),'标签匹配文字',128);target=_text(row.get('type'),'标签目标类型',80)
         if c['use_ai'] and target not in c['types']:raise ScriptError('标签目标不在NG类型中：'+target)
         c['aliases'].append({'match':row['match'],'value':value,'type':target})
+        if row.get('source','') != '':
+            c['aliases'][-1]['source']=_text(row['source'],'规则来源',80)
     ports=c.get('ports',{});notes=c.get('variable_notes',{})
     if not isinstance(ports,dict) or set(ports)-set(dict(FIXED_INPUTS+OUTPUTS)):raise ScriptError('变量用途键无效。')
+    if 'ai_sources' in c:
+        sources=c['ai_sources']
+        if not isinstance(sources,list) or not 1 <= len(sources) <= 32:
+            raise ScriptError('请配置 1～32 组 AI 输入。无 AI 时关闭总开关即可。')
+        channels=[]
+        for row in sources:
+            if not isinstance(row,dict) or not isinstance(row.get('enabled',True),bool):
+                raise ScriptError('AI 模块配置或启用状态无效。')
+            channel={key:_text(row.get(key),title,80) for key,title in
+                     [('name','AI 模块名称'),('result','判定变量'),('labels','标签变量')]}
+            channel['enabled']=row.get('enabled',True)
+            if any(ch in channel['name'] for ch in '<>:"/\\|?*') or channel['name']=='全部来源':
+                raise ScriptError('AI 模块名称会用于图片名，请避免文件名非法字符和“全部来源”。')
+            channels.append(channel)
+        if len({row['name'] for row in channels})!=len(channels):
+            raise ScriptError('AI 模块名称不能重复。')
+        c['ai_sources']=channels
+        ports=dict(ports, aiResult=channels[0]['result'], Label_name=channels[0]['labels'])
+        c['schema']=MULTI_SCHEMA
+    for alias in c['aliases']:
+        if alias.get('source') and alias['source'] not in {s['name'] for s in ai_sources(c)}:
+            raise ScriptError('找不到归一化规则对应的 AI 模块：'+alias['source'])
     used=set(names);clean={}
     for key,_ in FIXED_INPUTS+OUTPUTS:
         name=_text(ports.get(key,key),'变量名',80)
@@ -95,6 +178,11 @@ def validate_config(config):
     c.pop('ports',None)
     if clean:c['ports']=clean
     allowed=set(dict(FIXED_INPUTS+OUTPUTS))|{'signal:'+r['name'] for r in c['signals']}
+    for key,name,_,_ in extra_ports(c):
+        if not name.isidentifier() or name in KEYWORDS|INTERNAL_NAMES|RESERVED|used:
+            raise ScriptError('AI 端口名称无效或重复：'+name)
+        used.add(name)
+        allowed.add(key)
     if not isinstance(notes,dict) or set(notes)-allowed:raise ScriptError('变量说明的用途键无效。')
     if any(not isinstance(v,str) or len(v)>300 or any(ord(ch)<32 for ch in v) for v in notes.values()):raise ScriptError('变量说明最多300字，不能包含控制字符。')
     c.pop('variable_notes',None)
@@ -133,22 +221,34 @@ def generate_sources(config,previous_script=None):
                       '                    break;']
     independent+=['            }']
     normalize=[]
-    for i,row in enumerate(c['aliases']):
+    # Specific aliases override shared defaults. Order within each group is stable.
+    for i,row in enumerate(sorted(c['aliases'],key=lambda row:not row.get('source'))):
         condition=('label.Contains('+cs_string(row['value'])+')' if row['match']=='contains' else 'label == '+cs_string(row['value']))
+        if row.get('source'):
+            condition='aiSource == '+cs_string(row['source'])+' && '+condition
         normalize.append('            '+('if' if i==0 else 'else if')+' ('+condition+') label = '+cs_string(row['type'])+';')
     regions={'IndependentJudge':'\n'.join(independent),'LabelNormalize':'\n'.join(normalize) or '            // No aliases; retain the trimmed original label.'}
     if previous_script is not None:regions=user_regions(previous_script)
-    script=USER_SCRIPT.replace('__USE_AI__','true' if c['use_ai'] else 'false').replace('__INDEPENDENT__',regions['IndependentJudge']).replace('__NORMALIZE__',regions['LabelNormalize'])
-    # Only the framework API key is string data which must follow the port name.
-    script=script.replace('GetStringArrayValue("Label_name",','GetStringArrayValue('+cs_string(port_name(c,'Label_name'))+',')
+    calls=[]
+    for source in ai_sources(c):
+        if source['enabled']:
+            calls.append('        if (UseAi && '+source['result']+' == 0)\n'
+                         '            CollectAi('+cs_string(source['name'])+', '+cs_string(source['labels'])+
+                         ', types, aiHits, aiErrors);')
+    tokens={'__USE_AI__':'true' if c['use_ai'] else 'false',
+            '__AI_CALLS__':'\n'.join(calls),'__INDEPENDENT__':regions['IndependentJudge'],
+            '__NORMALIZE__':regions['LabelNormalize'],
+            '__ERROR_PREFIX__':'aiSource + "：" + ' if 'ai_sources' in c else ''}
+    script=re.sub('|'.join(tokens),lambda match:tokens[match.group()],USER_SCRIPT)
     script=rename_identifiers(script,c.get('ports',{}))
     props=['using System;','using Script.Methods;','','// VM auto-generates accessors too. Do not add duplicate properties.','public partial class UserScript : ScriptMethods, IProcessMethods','{']
-    for name,kind in FIXED_INPUTS[:-1]+[(r['name'],'int') for r in c['signals']]+FIXED_INPUTS[-1:]:
-        if name=='Label_name':
-            props+=['    // VM variable type: string. Read the whole ClassLabel(All) array, never concatenate.',
-                    '    public string[] Label_name',
+    extra=[(name,kind) for _,name,kind,_ in extra_ports(c)]
+    for name,kind in FIXED_INPUTS[:-1]+extra+[(r['name'],'int') for r in c['signals']]+FIXED_INPUTS[-1:]:
+        if name=='Label_name' or (name,kind) in extra and kind=='string':
+            props+=['    // VM variable type: string. Read the whole ClassName(All) array, never concatenate.',
+                    '    public string[] '+name,
                     '    { get { string[] raw = new string[AiLabelCapacity]; int count;',
-                    '        nErrorCode = GetStringArrayValue("Label_name", ref raw, out count);',
+                    '        nErrorCode = GetStringArrayValue('+cs_string(name)+', ref raw, out count);',
                     '        if (nErrorCode != 0 || raw == null || count < 0 || count > raw.Length) return null;',
                     '        string[] values = new string[count]; Array.Copy(raw, values, count); return values; } }']
         else:
@@ -169,7 +269,12 @@ def variable_rows(config):
     notes=c.get('variable_notes',{})
     roles={'aiResult':'AI总判定','NGtype':'类型列表','Label_name':'AI标签数组','speed':'当前线速','起始存图速度':'存图阈值',
            'outResult_index':'NG位串','NG_name':'首个NG名称','NG_imgName':'图片名称','NG_saveImg':'存图开关'}
-    rows=([{'direction':'输入','key':n,'role':roles[n],'name':port_name(c,n),'type':t,'note':'绑定ClassLabel(All)，脚本整组读取' if n=='Label_name' else '固定输入'} for n,t in FIXED_INPUTS]+
+    if 'ai_sources' in c:
+        first=c['ai_sources'][0]['name']
+        roles.update(aiResult=first+' · 判定',Label_name=first+' · 标签')
+    rows=([{'direction':'输入','key':n,'role':roles[n],'name':port_name(c,n),'type':t,'note':'关联类别名称数组 ClassName(All)' if n=='Label_name' else '固定输入'} for n,t in FIXED_INPUTS]+
+          [dict(direction='输入',key=k,name=n,type=t,role=s+(' · 判定' if t=='int' else ' · 标签'),
+                note='0 异常 / 1 正常' if t=='int' else '关联类别名称数组 ClassName(All)') for k,n,t,s in extra_ports(c)]+
           [{'direction':'输入','key':'signal:'+r['name'],'role':'独立信号 · '+r['type'],'name':r['name'],'type':'int','note':r['type']+'：0异常 / 1正常'} for r in c['signals']]+
           [{'direction':'输出','key':n,'role':roles[n],'name':port_name(c,n),'type':t,'note':'固定输出'} for n,t in OUTPUTS])
     for row in rows:row['note']=notes.get(row['key'],row['note'])
@@ -189,7 +294,8 @@ def save_script(config,output,previous_script=None,overwrite=False):
 def base_case(config):
     c=validate_config(config)
     return physical_inputs(c,{'aiResult':1,'NGtype':'-'.join(c['types']),'Label_name':[],
-            'speed':100,'起始存图速度':80,**{r['name']:1 for r in c['signals']}})
+            'speed':100,'起始存图速度':80,**{r['name']:1 for r in c['signals']},
+            **{n:1 if t=='int' else [] for _,n,t,_ in extra_ports(c)}})
 
 
 def compiler_path():
@@ -208,11 +314,28 @@ def run_cases(config,cases,previous_script=None,sources=None):
         if not isinstance(row,dict):raise ScriptError('测试用例必须是JSON对象。')
         data=base_case(c);data.update(row)
         if data[port_name(c,'NGtype')] is not None and not isinstance(data[port_name(c,'NGtype')],str):raise ScriptError('NGtype应为字符串或null。')
-        labels=data[port_name(c,'Label_name')]
+        faults=data.get('ai_faults',{})
+        if not isinstance(faults,dict) or set(faults)-{s['labels'] for s in ai_sources(c)}:
+            raise ScriptError('ai_faults 必须按标签端口名提供。')
+        for source in ai_sources(c):
+            labels=data[source['labels']]
+            flag=data[source['result']]
+            if type(flag)!=int or not -2**31<=flag<2**31:
+                raise ScriptError(source['result']+' 应为 32 位整数。')
+            if labels is not None and (not isinstance(labels,list) or len(labels)>10000 or any(v is not None and not isinstance(v,str) for v in labels)):
+                raise ScriptError(source['labels']+' 应为字符串数组或 null，最多 10000 项。')
+            fault=faults.get(source['labels'],{})
+            if not isinstance(fault,dict) or set(fault)-{'label_count','label_read_status'} or any(type(v)!=int or not -2**31<=v<2**31 for v in fault.values()):
+                raise ScriptError('标签读取模拟参数无效。')
         if 'label_null' in data and type(data['label_null']) is not bool:raise ScriptError('label_null必须为布尔值。')
-        if labels is not None and (not isinstance(labels,list) or len(labels)>10000 or any(v is not None and not isinstance(v,str) for v in labels)):raise ScriptError('Label_name应为字符串数组或null，最多10000项。')
         for name in [port_name(c,n) for n in ['aiResult','speed','起始存图速度']]+[r['name'] for r in c['signals']]+[n for n in ('label_read_status','label_count') if n in data]:
             if type(data[name]) is not int or not -2147483648<=data[name]<=2147483647:raise ScriptError(name+'必须为32位整数。')
+        # Legacy simulation fields affect only the first channel.
+        faults=dict(faults)
+        first=port_name(c,'Label_name')
+        if data.get('label_null'):data[first]=None
+        faults.setdefault(first,{k:data[k] for k in ('label_count','label_read_status') if k in data})
+        data['ai_faults']=faults
         merged.append(data)
     compiler=compiler_path();sources=sources or generate_sources(c,previous_script)
     flags={'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}
@@ -248,31 +371,46 @@ def regression_cases(config):
     add('NGtype为null',{'NGtype':None},ng=[0],error=True)
     for signal in c['signals']:
         add(signal['name']+'独立NG',{signal['name']:0},ng=[c['types'].index(signal['type'])])
-    if c['use_ai']:
-        # Pick a canonical type which aliases actually keep unchanged.
+    joint={}
+    hits=set()
+    for source in ai_sources(c):
+        result, labels = source['result'], source['labels']
+        prefix = source['name']+' · ' if 'ai_sources' in c else ''
+        if not (c['use_ai'] and source['enabled']):
+            add(prefix+'无AI模式忽略异常AI输入',{result:0,labels:None})
+            continue
         def normalize(label):
-            for a in c['aliases']:
-                if (a['match']=='contains' and a['value'] in label) or (a['match']=='exact' and a['value']==label):return a['type']
+            for rule in sorted(c['aliases'],key=lambda row:not row.get('source')):
+                if rule.get('source',source['name']) != source['name']:
+                    continue
+                if (rule['value'] in label if rule['match']=='contains' else label==rule['value']):
+                    return rule['type']
             return label
-        target=c['types'][0];normalized=normalize(target);index=c['types'].index(normalized)
-        add('AI命中',{'aiResult':0,'Label_name':[target]},ng=[index])
-        add('AI重复与空白标签',{'aiResult':0,'Label_name':[' '+target+' ',target,'',None]},ng=[index])
-        add('AI空数组',{'aiResult':0},error=True)
-        add('AI数组缺失',{'aiResult':0,'Label_name':None},error=True)
-        add('AI读取失败',{'aiResult':0,'label_read_status':1},error=True)
-        add('AI负数数量',{'aiResult':0,'label_count':-1},error=True)
-        add('AI超容量',{'aiResult':0,'label_count':4097},error=True)
+        target=next((r['value'] for r in c['aliases'] if r.get('source')==source['name']), c['types'][0])
+        index=c['types'].index(normalize(target))
+        joint.update({result:0,labels:[target]})
+        hits.add(index)
+        add(prefix+'AI命中',{result:0,labels:[target]},ng=[index])
+        add(prefix+'AI重复与空白标签',{result:0,labels:[' '+target+' ',target,'',None]},ng=[index])
+        add(prefix+'AI空数组',{result:0},error=True)
+        add(prefix+'AI数组缺失',{result:0,labels:None},error=True)
+        for title,params in [('读取失败',{'label_read_status':1}),('负数数量',{'label_count':-1}),('超容量',{'label_count':4097})]:
+            add(prefix+'AI'+title,{result:0,'ai_faults':{labels:params}},error=True)
         unknown=next(v for v in ['__未配置标签__']+[chr(i) for i in range(0x2600,0x2a00)] if normalize(v) not in c['types'])
-        add('未知标签与已知标签并存',{'aiResult':0,'Label_name':[target,unknown]},ng=[index],error=True)
-        add('AI正常时不读标签',{'Label_name':None,'label_read_status':1})
-    else:
-        add('无AI模式忽略异常AI输入',{'aiResult':0,'Label_name':None,'label_read_status':1})
+        add(prefix+'未知标签与已知标签并存',{result:0,labels:[target,unknown]},ng=[index],error=True)
+        add(prefix+'AI正常时不读标签',{labels:None})
+    if len(joint)>2:
+        add('多路 AI 同时命中',joint,ng=hits)
     return rows
 
 
 def run_regression(config,previous_script=None):
     config = validate_config(config)
-    cases=regression_cases(config);result=run_cases(config,[r['input'] for r in cases],previous_script)
-    for case,actual in zip(cases,result['results']):
+    cases=regression_cases(config)
+    results=[]
+    for start in range(0,len(cases),256):
+        result=run_cases(config,[r['input'] for r in cases[start:start+256]],previous_script)
+        results.extend(result['results'])
+    for case,actual in zip(cases,results):
         case['actual']=actual;case['passed']=(actual['process_return']==case['expected_return'] and actual['outputs'][port_name(config,'outResult_index')]==case['expected_bits'] and actual['outputs'][port_name(config,'NG_saveImg')]==case['expected_save'])
     return {'execution':result['execution'],'cases':cases,'passed':sum(r['passed'] for r in cases),'total':len(cases)}

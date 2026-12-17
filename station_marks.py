@@ -31,6 +31,29 @@ class Note:
     ink: str
     offset: tuple
     priority: int
+    field: str = ''
+
+
+def optical_target(scene):
+    """Allow editing through a bracket or rail only when it carries exactly one optic."""
+    selected = scene.parts.get(scene.selected)
+    if not selected:
+        return None
+    if selected.part.kind in OPTICAL:
+        return selected.part
+    if selected.part.kind not in ('mount', 'guide', 'base'):
+        return None
+    found = []
+    for item in scene.parts.values():
+        if item.part.kind not in OPTICAL:
+            continue
+        key = item.part.id
+        while key in scene.mates:
+            key = scene.mates[key].parent
+            if key == scene.selected:
+                found.append(item.part)
+                break
+    return found[0] if len(found) == 1 else None
 
 
 def measurement_marks(scene):
@@ -73,6 +96,7 @@ class Callouts:
         self.transform = painter.worldTransform()
         self.area = scene.drawing_area(painter, rect).adjusted(7, 7, -7, -7)
         self.notes = []
+        self.fields = {}
         self.reserved = []
         self.bodies = []
         self.selected_body = QRectF()
@@ -153,10 +177,10 @@ class Callouts:
                                   Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine))
         self.painter.drawLine(self.screen(a), self.screen(b))
 
-    def badge(self, point, label, color, offset=(14, -21), *, priority=2):
+    def badge(self, point, label, color, offset=(14, -21), *, priority=2, field=''):
         anchor = self.screen(point)
         if self.area.contains(anchor):
-            self.notes.append(Note(anchor, label, color, offset, priority))
+            self.notes.append(Note(anchor, label, color, offset, priority, field))
 
     def _place(self, note, width, height):
         if width > self.area.width() or height > self.area.height():
@@ -165,6 +189,8 @@ class Callouts:
         # Put installation references to the left and optical dimensions to the right.
         # Try both sides near the edge of the sheet and move less important labels into free rows.
         preferred = -1 if note.ink == MATE_INK else 1
+        if note.field == 'degrees':
+            preferred = note.offset[0]
         best, best_cost = None, math.inf
         for side in (preferred, -preferred):
             near = anchor.x() + 24 if side > 0 else anchor.x() - 24 - width
@@ -203,9 +229,13 @@ class Callouts:
             metrics = QFontMetricsF(font)
             text = metrics.elidedText(note.text, Qt.TextElideMode.ElideRight, max(1., self.area.width()-16))
             width = metrics.horizontalAdvance(text) + (16 if important else 12)
+            if note.field:
+                width = max(94., width + 14)
             box = self._place(note, width, metrics.height() + (9 if important else 5))
             if box is None:
                 continue
+            if note.field:
+                self.fields[note.field] = box
             self.reserved.append(box)
             placed.append((note, box, font, text, important))
 
@@ -225,10 +255,17 @@ class Callouts:
             border = QColor(ink)
             border.setAlpha(130 if important else 45)
             p.setPen(QPen(border, 1))
-            p.setBrush(QColor('#ffffff'))
-            p.drawRoundedRect(box, 3, 3)
+            p.setBrush(QColor('#fff7ee' if note.field else '#ffffff'))
+            p.drawRoundedRect(box, 6 if note.field else 3, 6 if note.field else 3)
             p.setPen(ink)
-            p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+            p.drawText(box.adjusted(0, 0, -13 if note.field else 0, 0), Qt.AlignmentFlag.AlignCenter, text)
+            if note.field:
+                # Small pencil, drawn in logical pixels so it scales with the display.
+                tip = QPointF(box.right()-15, box.center().y()+3)
+                p.setPen(QPen(ink, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+                p.drawLine(tip, tip+QPointF(6, -6))
+                p.setPen(QPen(ink, 1))
+                p.drawLine(tip+QPointF(-1, 1), tip+QPointF(0, 0))
 
     def angle(self, origin, hit, normal, tangent, color):
         ray = np.asarray(hit) - origin
@@ -257,16 +294,18 @@ def _midpoint(a, b):
     return tuple((x+y)/2 for x, y in zip(a, b))
 
 
-def _draw_optical(callouts, part, marks, surface):
+def _draw_optical(callouts, part, marks, surface, *, editable=False):
     origin = marks[part.id, 'origin']
     hit = marks.get((part.id, 'hit'))
     callouts.mark(origin.point, origin.color)
-    callouts.badge(origin.point, origin.label, origin.color)
+    if not editable:
+        callouts.badge(origin.point, origin.label, origin.color)
     if not hit:
         return
     callouts.line(origin.point, hit.point, origin.color)
     callouts.mark(hit.point, origin.color)
-    callouts.badge(hit.point, hit.label, origin.color, (10, 8))
+    if not editable:
+        callouts.badge(hit.point, hit.label, origin.color, (10, 8))
     angle = 90 - optical_angle(part, surface)
     if angle > .5 and callouts.view != 'top':
         normal = np.asarray((0, 0, 1) if surface is None else
@@ -274,9 +313,18 @@ def _draw_optical(callouts, part, marks, surface):
         tangent = np.asarray((1, 0, 0) if surface is None else
                              rotate_point(1, 0, 0, surface.yaw, surface.tilt, surface.roll))
         callouts.angle(hit.point, origin.point, normal, tangent, origin.color)
-    callouts.badge(_midpoint(origin.point, hit.point),
-                   f'沿轴 {math.dist(origin.point, hit.point):.1f} mm · 对料面 {angle:.1f}°',
-                   origin.color, (12, -13), priority=1)
+    distance = math.dist(origin.point, hit.point)
+    mid = _midpoint(origin.point, hit.point)
+    if editable:
+        # Read true 3D values. The current projection only determines the label positions.
+        below = callouts.screen(origin.point).y() > callouts.screen(hit.point).y()
+        side = 1 if callouts.screen(origin.point).x() > callouts.screen(hit.point).x() else -1
+        callouts.badge(hit.point, f'∠ {angle:.2f}°', origin.color, (side, 14 if below else -37),
+                       priority=0, field='degrees')
+        callouts.badge(mid, f'{distance:.2f} mm', origin.color, (0, -14), priority=0, field='distance')
+    else:
+        callouts.badge(mid, f'沿轴 {distance:.1f} mm · 对料面 {angle:.1f}°',
+                       origin.color, (12, -13), priority=1)
 
 
 def _draw_mate(callouts, scene, mate, *, preview):
@@ -291,6 +339,10 @@ def _draw_mate(callouts, scene, mate, *, preview):
         callouts.badge(target, f'松开配合 · {socket.label}', MATE_INK, (11, 10), priority=0)
     elif socket.motion == 'slide':
         start = local_point(parent, *socket.point)
+        # In front elevation a guide running into the screen projects to one
+        # point. Three stacked travel labels there obscure the editable ray.
+        if math.dist(project(start, callouts.view), project(anchor, callouts.view)) < .05:
+            return
         travel, _ = slider_values(child, parent, plug, socket)
         callouts.line(start, anchor, MATE_INK)
         callouts.mark(start, MATE_INK)
@@ -305,6 +357,8 @@ def _draw_mate(callouts, scene, mate, *, preview):
 
 def draw_callouts(scene, painter, rect):
     callouts = Callouts(painter, scene, rect)
+    if not scene.exporting:
+        scene.edit_regions = {}
     try:
         callouts.draw_orientation()
         if not (scene.dimensions or scene.measuring or scene.measure_points or scene.snap_target or scene.shows_focus()):
@@ -314,8 +368,10 @@ def draw_callouts(scene, painter, rect):
         if selected and scene.dimensions and not scene.measuring:
             part = selected.part
             mate = scene.mates.get(part.id)
-            if part.kind in OPTICAL:
-                _draw_optical(callouts, part, marks, scene.datum())
+            optic = optical_target(scene)
+            if optic:
+                editing = not (scene.exporting or scene.picking_focus or scene.dragging_part)
+                _draw_optical(callouts, optic, marks, scene.datum(), editable=editing)
             elif not mate:
                 reference = marks.get((part.id, 'origin'))
                 if reference:
@@ -351,5 +407,7 @@ def draw_callouts(scene, painter, rect):
                     label = '共同焦点 · 延伸面'
                 callouts.badge(focus.point, label, FOCUS_INK, (16, 12), priority=1)
         callouts.finish()
+        if callouts.fields:
+            scene.edit_regions = {key: (optic.id, box) for key, box in callouts.fields.items()}
     finally:
         painter.restore()

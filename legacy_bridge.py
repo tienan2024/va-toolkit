@@ -68,9 +68,9 @@ def scan_images(folder: str, recursive: bool = True) -> list[Path]:
 def engine_path() -> Path:
     path = Path(__file__).with_name('legacy')/'vt-engine.exe'
     if not path.is_file():
-        raise SynthesisError('缺少 VT Studio 原转换核心，请保留完整工具箱文件夹。')
+        raise SynthesisError('缺少原尺寸转换核心，请保留完整工具箱文件夹。')
     if hashlib.sha256(path.read_bytes()).hexdigest() != ENGINE_SHA256:
-        raise SynthesisError('VT Studio 转换核心校验失败，请使用完整发布包恢复。')
+        raise SynthesisError('尺寸转换核心校验失败，请使用完整发布包恢复。')
     return path
 
 

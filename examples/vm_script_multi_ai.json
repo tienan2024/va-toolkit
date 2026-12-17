@@ -1,0 +1,16 @@
+{
+  "schema": "vt-script-product/2",
+  "product": "多路检测示例",
+  "use_ai": true,
+  "types": ["导流层折角", "内装折角", "污点", "尺寸异常"],
+  "ai_sources": [
+    {"name": "结构检测", "enabled": true, "result": "aiResult", "labels": "Label_name"},
+    {"name": "内装检测", "enabled": true, "result": "aiResult2", "labels": "Label_name2"}
+  ],
+  "aliases": [
+    {"source": "结构检测", "match": "exact", "value": "折角", "type": "导流层折角"},
+    {"source": "内装检测", "match": "exact", "value": "折角", "type": "内装折角"},
+    {"match": "contains", "value": "污点", "type": "污点"}
+  ],
+  "signals": [{"name": "尺寸Result", "type": "尺寸异常"}]
+}

@@ -1,5 +1,7 @@
 from hashlib import sha256
 from io import BytesIO
+import json
+from urllib.error import URLError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -7,10 +9,11 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from PIL import Image
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from engine import Asset, Settings, SynthesisError, synthesize
 from pool import PoolEntry, choose_sample
-from update_service import (EXE, RELEASES, UpdateError,
+from update_service import (EXE, RELEASES, LATEST, MIRROR_SCHEMA, UpdateError, check_release,
                             install_release, preferred_executable, select_release)
 
 
@@ -26,7 +29,50 @@ class TinyDefectDiagnostics(unittest.TestCase):
         self.assertEqual(report['changed_pixel_count'], 35)
 
 
-class PortableUpdateTests(unittest.TestCase):
+class SignedReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.key = Ed25519PrivateKey.generate()
+        public_key = self.key.public_key().public_bytes_raw()
+        public_patch = patch('update_service.RELEASE_PUBLIC_KEY', public_key)
+        public_patch.start()
+        self.addCleanup(public_patch.stop)
+
+    def manifest(self, version, payload, digest=None):
+        return json.dumps({
+            'schema': MIRROR_SCHEMA, 'version': version,
+            'filename': f'VTStudioToolbox-{version}-windows-x64.zip',
+            'sha256': digest or sha256(payload).hexdigest(), 'size': len(payload),
+        }).encode()
+
+
+class PortableUpdateTests(SignedReleaseTests):
+    def test_download_reports_real_bytes_before_verification_and_install(self):
+        payload = self.package()
+        class SlowStream(BytesIO):
+            def read1(self, size):
+                return self.read(min(size, 71))
+
+        updates = []
+        with TemporaryDirectory() as folder, patch('update_service._get', return_value=SlowStream(payload)), \
+                patch('update_service.monotonic', side_effect=[i / 4 for i in range(32)]):
+            install_release(self.release(payload), Path(folder), updates.append, root=Path(folder),
+                            on_download=lambda count, t: updates.append(count))
+        self.assertEqual(updates[:-2], list(range(71, len(payload), 71)) + [len(payload)])
+        self.assertEqual(updates[-2:], ['正在校验下载包…', '校验通过，正在安装…'])
+
+    def test_speed_drops_when_stalled_and_recovers(self):
+        from update_ui import DownloadStats, format_bytes
+        with patch('update_ui.monotonic', return_value=0):
+            stats = DownloadStats(10_000_000)
+        stats.observe(2_000_000, 1)
+        self.assertEqual(format_bytes(stats.speed), '2.00 MB')
+        self.assertEqual(stats.remaining(), '剩余 00:04')
+        stats.observe(2_000_000, 3.2)
+        self.assertEqual(stats.speed, 0)
+        self.assertEqual(stats.remaining(), '剩余 --:--')
+        stats.observe(2_200_000, 3.5)
+        self.assertGreater(stats.speed, 0)
+
     def package(self, extra=None):
         raw = BytesIO()
         with ZipFile(raw, 'w') as archive:
@@ -37,13 +83,18 @@ class PortableUpdateTests(unittest.TestCase):
         return raw.getvalue()
 
     def release(self, payload, digest=None):
-        filename = 'VTStudioToolbox-7.22.11-windows-x64.zip'
-        return select_release({
-            'tag_name': 'v7.22.11', 'assets': [{
-                'name': filename, 'size': len(payload), 'digest': 'sha256:' + (digest or sha256(payload).hexdigest()),
-                'browser_download_url': f'{RELEASES}/download/v7.22.11/{filename}',
-            }]
-        }, '7.22.10')
+        version = '7.22.11'
+        manifest = self.manifest(version, payload, digest)
+        base = f'{RELEASES}/download/v{version}'
+        assets = [{'name': name, 'browser_download_url': f'{base}/{name}', 'size': length}
+                  for name, length in (('latest.json', len(manifest)), ('latest.json.sig', 64),
+                                       (f'VTStudioToolbox-{version}-windows-x64.zip', len(payload)))]
+        with patch('update_service._read', side_effect=[manifest, self.key.sign(manifest)]):
+            return select_release({'tag_name': f'v{version}', 'assets': assets}, '7.22.10')
+
+    def test_github_refuses_unsigned_update(self):
+        with self.assertRaisesRegex(UpdateError, '签名'):
+            select_release({'tag_name': 'v7.22.15', 'assets': []}, '7.22.10')
 
     def test_install_and_next_launch_keep_original(self):
         package = self.package()
@@ -73,25 +124,34 @@ class PortableUpdateTests(unittest.TestCase):
 
 
 
-class MirrorChecks(unittest.TestCase):
-    BASE = 'https://updates.example.com/vt-studio'
-    MANIFEST = b'{"schema":"vt-studio-update/1","version":"7.22.12","filename":"VTStudioToolbox-7.22.12-windows-x64.zip","size":100,"sha256":"' + b'a' * 64 + b'"}'
+class MirrorChecks(SignedReleaseTests):
+    BASE = 'https://updates.example.com:8443/vt-studio'
 
-    def test_mirror_check_and_download_work_with_github_unavailable(self):
-        from update_service import check_release
+    def test_mirror_checks_version_and_detached_signature(self):
+        raw = self.manifest('7.22.13', b'test ZIP')
         with patch.dict('os.environ', {'VTSTUDIO_UPDATE_MIRROR': self.BASE}), patch(
-                'update_service._get', return_value=BytesIO(self.MANIFEST)) as fetch:
-            result = check_release('7.22.11')
-            fetch.assert_called_once_with(f'{self.BASE}/latest.json', self.BASE)
-        self.assertEqual(result.url, f'{self.BASE}/7.22.12/VTStudioToolbox-7.22.12-windows-x64.zip')
-        self.assertEqual(result.mirror, self.BASE)
-        self.assertEqual(result.digest, 'a' * 64)
+                'update_service._get', side_effect=[BytesIO(raw), BytesIO(self.key.sign(raw))]) as fetch:
+            result = check_release('7.22.12')
+            self.assertEqual([call.args for call in fetch.call_args_list],
+                             [(f'{self.BASE}/latest.json', self.BASE),
+                              (f'{self.BASE}/7.22.13/latest.json.sig', self.BASE)])
+        self.assertEqual(result.url, f'{self.BASE}/7.22.13/VTStudioToolbox-7.22.13-windows-x64.zip')
+        self.assertEqual(result.digest, sha256(b'test ZIP').hexdigest())
 
-    def test_github_fallback_when_mirror_unavailable(self):
-        from urllib.error import URLError
-        from update_service import check_release, LATEST
+    def test_mirror_rejects_manifest_modified_after_signing(self):
+        raw = self.manifest('7.22.13', b'test ZIP')
+        tampered = raw.replace(b'7.22.13', b'7.22.15')
+        with patch.dict('os.environ', {'VTSTUDIO_UPDATE_MIRROR': self.BASE}), patch(
+                'update_service._get', side_effect=[BytesIO(tampered), BytesIO(self.key.sign(raw))]), patch(
+                'update_service._check_github') as github:
+            with self.assertRaisesRegex(UpdateError, '签名验证失败'):
+                check_release('7.22.12')
+            github.assert_not_called()
+
+    def test_github_fallback_does_not_claim_up_to_date_when_mirror_unavailable(self):
         metadata = BytesIO(b'{"tag_name":"v7.22.11","assets":[]}')
         with patch.dict('os.environ', {'VTSTUDIO_UPDATE_MIRROR': self.BASE}), patch(
                 'update_service._get', side_effect=[URLError('offline'), metadata]) as fetch:
-            self.assertIsNone(check_release('7.22.11'))
+            with self.assertRaisesRegex(UpdateError, 'HTTPS 镜像无法访问'):
+                check_release('7.22.11')
             self.assertEqual(fetch.call_args_list[-1].args, (LATEST,))

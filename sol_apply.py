@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,8 +14,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-from script_generator import validate_config,generate_sources,variable_rows,port_name,compiler_path,FIXED_INPUTS
+from script_generator import validate_config,generate_sources,variable_rows,port_name,compiler_path,FIXED_INPUTS,ai_sources
 from sol_reader import read_sol_parts,sol_metadata,frame_records,SolError
+from sol_ai import proposed_bindings, relations
 
 
 class SolApplyError(ValueError):pass
@@ -93,26 +95,40 @@ def check_vm_closed():
         raise SolApplyError('请先保存并关闭 VisionMaster，再自动应用；SDK需要独占脚本编译环境。')
 
 
-def config_for_module(config,module):
+def config_for_module(config,module,*,auto_link=False):
     c=validate_config(config)
     names={r['name'] for r in module['inputs']}
-    if any(port_name(c,n) not in names for n in ('aiResult','Label_name')):
-        c=dict(c,use_ai=False)
+    if auto_link and c['use_ai']:
+        names.update(link['port'] for link in proposed_bindings(module,ai_sources(c)))
+    if 'ai_sources' in c:
+        # New VM ports have no upstream binding. Disable only incomplete pairs.
+        for source in c['ai_sources']:
+            if not {source['result'],source['labels']} <= names:
+                source['enabled']=False
+    elif not {port_name(c,'aiResult'),port_name(c,'Label_name')} <= names:
+        c['use_ai']=False
     return c
 
 
-def plan_application(config,module):
+def plan_application(config,module,*,auto_link=False):
     if not module or not str(module.get('id','')).isdigit():raise SolApplyError('请先选择 SOL 中的脚本模块。')
-    c=config_for_module(config,module);rows=variable_rows(c)
+    c=config_for_module(config,module,auto_link=auto_link);rows=variable_rows(c)
     additions=[];preserved=[]
     fixed_inputs={port_name(c,n) for n,_ in FIXED_INPUTS}
+    sources=ai_sources(c)
+    label_ports={s['labels'] for s in sources}
+    fixed_inputs.update(label_ports | {s['result'] for s in sources})
+    for row in module['inputs']:
+        if re.fullmatch(r'(?:aiResult|Label_name)_?\d*',row['name'],re.I) and row['name'] not in fixed_inputs:
+            if not any(signal['name']==row['name'] for signal in c['signals']):
+                raise SolApplyError('发现未配置的 AI 输入 '+row['name']+'，请先使用此模块变量并核对各路。')
     for key,direction in (('inputs','输入'),('outputs','输出')):
-        existing={r['name']:r for r in module[key]};expected={r['name']:r for r in rows if r['direction']==direction}
+        existing={r['name']:r for r in module[key] if not r.get('placeholder')};expected={r['name']:r for r in rows if r['direction']==direction}
         if key=='outputs' and set(existing)-set(expected):
             raise SolApplyError('输出名称与目标模块不一致，会影响下游绑定。请按 SOL 原输出名修改变量清单后再应用。')
         for name,row in expected.items():
             if name in existing:
-                if row['type']!=existing[name]['type'] or (existing[name].get('array') and name!=port_name(c,'Label_name')):
+                if row['type']!=existing[name]['type'] or (existing[name].get('array') and name not in label_ports):
                     raise SolApplyError('目标变量类型不一致：'+name)
                 preserved.append({'direction':direction,'name':name,'type':row['type']})
             else:
@@ -120,8 +136,10 @@ def plan_application(config,module):
                     raise SolApplyError('缺少必需输入 '+name+'，无法猜测其上游绑定。请先使用此模块变量或在VM建立正确绑定。')
                 additions.append({'direction':direction,'name':name,'type':row['type']})
     return {'module_id':module['id'],'flow':module['flow'],'module':module['name'],
+            'bindings':proposed_bindings(module,sources) if auto_link and c['use_ai'] else [],
             'preserved':preserved,'added':additions,'inputs':[r for r in rows if r['direction']=='输入'],
-            'outputs':[r for r in rows if r['direction']=='输出'],'ai_enabled':c['use_ai']}
+            'outputs':[r for r in rows if r['direction']=='输出'],
+            'ai_sources':sources,'ai_enabled':c['use_ai'] and any(s['enabled'] for s in sources)}
 
 
 def _hash(path):
@@ -135,17 +153,58 @@ def _tree(node):
     return (node.tag,tuple(sorted(node.attrib.items())),(node.text or '').strip(),tuple(_tree(c) for c in node))
 
 
-def verify_saved(original,saved,ident,source):
+def _subscription(ident,link):
+    relation=f"{ident} . %{link['port']}% . {link['src']} . {link['output']} . 0 . 0 . All . 1"
+    return ET.Element('Subscribe',Relation=relation)
+
+
+def _with_bindings(server,ident,bindings):
+    """Copy original metadata, adding only reviewed module input subscriptions."""
+    from copy import deepcopy
+    expected=deepcopy(server)
+    section=expected.find('./ModulesInfo/ModuleSubscribe')
+    if section is None:raise SolApplyError('没有可验证的模块订阅表。')
+    for link in bindings:
+        section.append(_subscription(ident,link))
+    return expected
+
+
+def _check_links(server,ident,bindings):
+    for link in bindings:
+        actual=[r[2:] for r in relations(server) if r[:2]==(str(ident),'%'+link['port']+'%')]
+        if actual!=[(link['src'],link['output'],'0','0','All','1')]:
+            raise SolApplyError('VM 未保留预期的 AI 订阅：'+link['port'])
+
+
+def _server_bytes(path,password,ident,bindings):
+    # Preserve VM's original XML header, layout data, comments and encoding.
+    # This is only called after the SDK confirmed the exact new relations.
+    with zipfile.ZipFile(path) as archive:
+        info=next(item for item in archive.infolist()
+                  if item.filename.replace('\\','/')=='SolutionFile/VmServer.xml')
+        data=archive.read(info,pwd=password.encode('utf8') if password else None)
+    items=[]
+    for link in bindings:
+        items.append(ET.tostring(_subscription(ident,link),encoding='utf-8'))
+    block=b'\n            '.join(items)+b'\n        </ModuleSubscribe>'
+    if data.count(b'</ModuleSubscribe>')==1:
+        return data.replace(b'</ModuleSubscribe>',block)
+    if len(re.findall(rb'<ModuleSubscribe\s*/>',data))==1:
+        return re.sub(rb'<ModuleSubscribe\s*/>',lambda _: b'<ModuleSubscribe>'+block,data)
+    raise SolApplyError('SOL 订阅表格式不支持，未修改原方案。')
+
+
+def verify_saved(original,saved,ident,source,bindings=()):
     before_server,_,before_records=original;server,_,records=saved
     target=str(ident)+'-ShellModule.mdata'
-    # Native serialization may normalize the container, but topology/bindings cannot change.
+    if bindings:before_server=_with_bindings(before_server,ident,bindings)
     if _tree(before_server)!=_tree(server):raise SolApplyError('保存后方案拓扑或绑定元数据发生变化，未交付该副本。')
     if set(before_records)!=set(records):raise SolApplyError('保存后模块记录数量发生变化。')
     changed=[name for name in records if name!=target and before_records[name]!=records[name]]
     if changed:raise SolApplyError('非目标模块数据发生变化，未交付该副本：'+', '.join(changed[:8]))
     normalized=records[target].replace(b'\r\n',b'\n')
     if source.replace('\r\n','\n').encode('utf-8') not in normalized:raise SolApplyError('保存后的目标模块没有完整生成代码。')
-    return {'source_verified':True,'other_records_unchanged':True,'bindings_unchanged':True}
+    return {'source_verified':True,'other_records_unchanged':True,'bindings_unchanged':not bindings}
 
 
 def replace_native_record(original,native,ident):
@@ -207,7 +266,7 @@ def _zip_container(path):
         return records,archive.comment
 
 
-def preserve_archive_container(source,updated,output):
+def preserve_archive_container(source,updated,output,update_server=False):
     """Use the SDK-updated frame, but copy every other ZIP record byte-for-byte.
 
     SharpZipLib updates retain compressed data but normalize DOS dates and ZIP
@@ -216,13 +275,15 @@ def preserve_archive_container(source,updated,output):
     """
     before,comment=_zip_container(source);after,_=_zip_container(updated)
     target='SolutionFile/MoudleFrame'
+    changed={target}
+    if update_server:changed.add('SolutionFile/VmServer.xml')
     if set(before)!=set(after) or target not in before:raise SolApplyError('原生封装后的方案条目不完整。')
     output=Path(output);created=False
     try:
         with Path(source).open('rb') as original,Path(updated).open('rb') as native,output.open('xb') as stream:
             created=True;directory=[]
             for name,old in before.items():
-                record=after[name] if name==target else old;incoming=native if name==target else original
+                record=after[name] if name in changed else old;incoming=native if name in changed else original
                 offset=stream.tell()
                 if offset>=0xffffffff:raise SolApplyError('方案ZIP位置超出安全更新范围。')
                 incoming.seek(record['start']);remaining=record['length']
@@ -242,7 +303,7 @@ def preserve_archive_container(source,updated,output):
         raise
 
 
-def verify_archive_payloads(source,output):
+def verify_archive_payloads(source,output,update_server=False):
     def entries(path):
         records,comment=_zip_container(path)
         with zipfile.ZipFile(path) as archive:
@@ -268,17 +329,18 @@ def verify_archive_payloads(source,output):
     after,after_meta,after_comment,after_order=entries(output)
     if set(before)!=set(after):raise SolApplyError('封装后的方案条目不完整。')
     if before_comment!=after_comment or before_order!=after_order:raise SolApplyError('封装后的ZIP注释或条目顺序发生变化。')
-    if any(before[n]!=after[n] for n in before if n!='SolutionFile/MoudleFrame'):
+    changed={'SolutionFile/MoudleFrame'}
+    if update_server:changed.add('SolutionFile/VmServer.xml')
+    if any(before[n]!=after[n] for n in before if n not in changed):
         raise SolApplyError('封装后的非模块文件或密码保护状态发生变化。')
-    if any(before_meta[n]!=after_meta[n] for n in before if n!='SolutionFile/MoudleFrame'):
+    if any(before_meta[n]!=after_meta[n] for n in before if n not in changed):
         raise SolApplyError('封装后的非目标ZIP头、压缩块或容器格式发生变化，未交付该副本。')
-    if before['SolutionFile/MoudleFrame'][2]!=after['SolutionFile/MoudleFrame'][2]:raise SolApplyError('方案密码保护状态发生变化。')
-    target='SolutionFile/MoudleFrame'
+    if any(before[n][2]!=after[n][2] for n in changed):raise SolApplyError('方案密码保护状态发生变化。')
     # This entry changes by design, but a ZIP2.0 source must not be silently
     # promoted to ZIP64. Native and GUI readers need not share a ZIP decoder.
-    if before_meta[target][8]<45 and after_meta[target][8]>=45:
+    if any(before_meta[n][8]<45 and after_meta[n][8]>=45 for n in changed):
         raise SolApplyError('封装将原ZIP2.0模块帧升级为ZIP64，未交付该副本。')
-    return {'non_target_archive_raw_preserved':True,'preserved_zip_entries':len(before)-1}
+    return {'non_target_archive_raw_preserved':True,'preserved_zip_entries':len(before)-len(changed)}
 
 
 def compile_host(apps,work):
@@ -322,13 +384,13 @@ def vm_session_lock():
         kernel.CloseHandle(handle)
 
 
-def apply_script(path,module_id,config,output,password=None,applications=None,previous=None,progress=None):
+def apply_script(path,module_id,config,output,password=None,applications=None,previous=None,progress=None,expected_bindings=None):
     check_vm_closed()
     with vm_session_lock():
-        return _apply_script(path,module_id,config,output,password,applications,previous,progress)
+        return _apply_script(path,module_id,config,output,password,applications,previous,progress,expected_bindings)
 
 
-def _apply_script(path,module_id,config,output,password=None,applications=None,previous=None,progress=None):
+def _apply_script(path,module_id,config,output,password=None,applications=None,previous=None,progress=None,expected_bindings=None):
     check_vm_closed();apps=sdk_apps(applications or discover_vm());c=validate_config(config)
     path=Path(path).resolve();output=Path(output).resolve()
     if path==output or output.exists():raise SolApplyError('请使用新的 SOL 文件名，不能覆盖原方案或已有文件。')
@@ -336,8 +398,13 @@ def _apply_script(path,module_id,config,output,password=None,applications=None,p
     before_hash=_hash(path);original=read_sol_parts(path,password);metadata=sol_metadata(path,*original)
     module=next((m for m in metadata['scripts'] if m['id']==str(module_id)),None)
     if module is None:raise SolApplyError('目标脚本模块不存在。')
-    c=config_for_module(c,module)
-    plan=plan_application(c,module);source=generate_sources(c,previous)['UserScript.cs']
+    auto_link=expected_bindings is not None
+    c=config_for_module(c,module,auto_link=auto_link)
+    plan=plan_application(c,module,auto_link=auto_link)
+    bindings=plan['bindings']
+    if auto_link and bindings!=expected_bindings:
+        raise SolApplyError('AI 关联已变化，请重新打开 SOL 核对。')
+    source=generate_sources(c,previous)['UserScript.cs']
     notify=progress or (lambda message:None)
     required_space=max(256*1024*1024,path.stat().st_size*5+128*1024*1024)
     temp_base=os.environ.get('VT_TOOLBOX_TEMP')
@@ -352,29 +419,36 @@ def _apply_script(path,module_id,config,output,password=None,applications=None,p
         executable=compile_host(apps,work)
         request={'apps':str(apps),'input':str(staging),'output':str(work/'applied.sol'),'work':str(work),
                  'password':password or '','module_id':module_id,'source':source,'action':'apply',
-                 'inputs':plan['inputs'],'outputs':plan['outputs']}
+                 'inputs':plan['inputs'],'outputs':plan['outputs'],'bindings':bindings}
         try:
             notify('正在由 VM 导入并编译脚本…');native=_host(executable,request)
             saved=read_sol_parts(work/'applied.sol',password)
+            if bindings:
+                _check_links(saved[0],module_id,bindings)
+                (work/'server.xml').write_bytes(_server_bytes(staging,password,module_id,bindings))
+                request['server']=str(work/'server.xml')
             # VM full-save normalizes unrelated resource paths/UI caches. Keep only its
             # complete native target record and retain every other original payload.
             (work/'frame.bin').write_bytes(replace_native_record(original,saved,module_id))
             notify('正在保留原方案其他模块并封装副本…')
             request.update(input=str(staging),output=str(work/'native-package.sol'),frame=str(work/'frame.bin'),action='package')
             _host(executable,request)
-            preserve_archive_container(staging,work/'native-package.sol',work/'packaged.sol')
+            preserve_archive_container(staging,work/'native-package.sol',work/'packaged.sol',bool(bindings))
             packaged=read_sol_parts(work/'packaged.sol',password)
-            verification=verify_saved(original,packaged,module_id,source)
-            verification.update(verify_archive_payloads(staging,work/'packaged.sol'))
+            verification=verify_saved(original,packaged,module_id,source,bindings)
+            verification.update(verify_archive_payloads(staging,work/'packaged.sol',bool(bindings)))
             notify('正在独立重载并核对保存结果…')
             request.update(input=str(work/'packaged.sol'),output=str(work/'reloaded.sol'),action='verify')
             _host(executable,request)
             reloaded=read_sol_parts(work/'reloaded.sol',password)
+            _check_links(reloaded[0],module_id,bindings)
             target=str(module_id)+'-ShellModule.mdata'
             if source.replace('\r\n','\n').encode('utf-8') not in reloaded[2][target].replace(b'\r\n',b'\n'):
                 raise SolApplyError('VM独立重载后源码发生变化。')
-            final_meta=sol_metadata(output,*reloaded);final=next(m for m in final_meta['scripts'] if m['id']==str(module_id))
-            plan_application(c,final)
+            final=next(m for m in sol_metadata(output,*reloaded)['scripts'] if m['id']==str(module_id))
+            final_meta=sol_metadata(output,*packaged)
+            if plan_application(c,final)['added']:
+                raise SolApplyError('独立重载后未找到全部预期端口，已中止输出。')
             if _hash(path)!=before_hash:raise SolApplyError('执行期间原方案已改变，未交付副本。')
             # Exclusive creation also protects a file created while the SDK was busy.
             created=False
@@ -389,4 +463,4 @@ def _apply_script(path,module_id,config,output,password=None,applications=None,p
         finally:request['password']=None;password=None
     return {'output':str(output),'module_id':str(module_id),'flow':module['flow'],'module':module['name'],
             'compile':native['compile'],'reloaded':True,'source_unchanged':True,'flows_run':False,
-            'added_ports':plan['added'],'metadata':final_meta,**verification}
+            'added_ports':plan['added'],'added_bindings':bindings,'metadata':final_meta,**verification}

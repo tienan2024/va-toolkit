@@ -123,11 +123,10 @@ class CanvasEditingTests(unittest.TestCase):
             d.tabs.setCurrentIndex(index)
             for _ in range(15):self.app.processEvents()
             area=next(a for a in d.findChildren(CanvasArea) if a.canvas is canvas)
-            content=d.workspace_area.widget()
-            bottom=canvas.mapTo(content,QPoint(0,canvas.height())).y()
             self.assertLess(d.preview_btn.mapToGlobal(d.preview_btn.rect().bottomLeft()).y(),
                             d.workspace_area.mapToGlobal(QPoint()).y())
-            self.assertGreater(d.export_btn.mapTo(content,QPoint()).y(),bottom)
+            self.assertGreaterEqual(d.export_btn.mapToGlobal(QPoint()).y(),
+                                    d.workspace_area.mapToGlobal(QPoint(0, d.workspace_area.height())).y())
             self.assertEqual(canvas.verticalScrollBar().maximum(),0)
             self.assertEqual(canvas.horizontalScrollBar().maximum(),0)
             self.assertLessEqual(canvas.width(),d.workspace_area.viewport().width())

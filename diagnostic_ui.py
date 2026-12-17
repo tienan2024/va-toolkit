@@ -38,7 +38,7 @@ class DiagnosticDialog(QDialog):
         except Exception as exc:self.status.setText('快照保存失败：'+str(exc))
 
     def export(self):
-        path,_=QFileDialog.getSaveFileName(self,'导出本地调试包','VTStudio-debug-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'.zip','ZIP (*.zip)')
+        path,_=QFileDialog.getSaveFileName(self,'导出本地调试包','VAToolkit-debug-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'.zip','ZIP (*.zip)')
         if not path:return
         try:
             snapshot('debug_export');self.store.export(path)

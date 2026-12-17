@@ -1,7 +1,7 @@
-"""Unified VT Studio toolbox shell; all tools share one process and one window."""
+"""Unified VA Toolkit shell; all tools share one process and one window."""
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QPushButton, QStackedWidget, QMessageBox, QComboBox, QDialog)
@@ -13,9 +13,11 @@ from camera_ui import CameraPage
 from shipping_ui import ShippingPage
 from annotation_ui import AnnotationPage
 from station_diagram_ui import StationDiagramPage
-from engine import VERSION
+from engine import VERSION, PRODUCT_NAME, PRODUCT_TITLE
 from theme import STYLESHEETS
-from appearance import AppearanceDialog, saved_theme, save_theme
+from appearance import AppearanceDialog, saved_theme, save_preferences
+from tool_strip import ToolStrip
+from walkthrough import Walkthrough
 from styled_controls import install_shared_controls, style_control
 from diagnostic_log import setup_logging,setup_qt_logging,set_state_provider,event
 from ui_controls import unattended
@@ -83,7 +85,7 @@ class ToolboxWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         setup_logging();setup_qt_logging()
-        self.setWindowTitle('VT STUDIO · 图像工具箱')
+        self.setWindowTitle(PRODUCT_TITLE)
         self.setMinimumSize(1180,720)
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1440,area.width()-60),min(900,area.height()-60))
@@ -104,12 +106,12 @@ class ToolboxWindow(QMainWindow):
         bar = QHBoxLayout(navigation)
         bar.setContentsMargins(12,8,12,8)
         bar.setSpacing(5)
-        mark = QLabel('VT')
+        mark = QLabel('VA')
         mark.setObjectName('BrandMark')
         mark.setFixedSize(32,32)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         bar.addWidget(mark)
-        brand = QLabel('VT STUDIO')
+        brand = QLabel(PRODUCT_NAME)
         brand.setObjectName('Brand')
         bar.addWidget(brand)
         bar.addSpacing(10)
@@ -120,8 +122,11 @@ class ToolboxWindow(QMainWindow):
         self.shipping_nav = self.nav_button('发货清单','shipping',lambda:self.select_page(4))
         self.annotation_nav = self.nav_button('平板标注','pen',lambda:self.select_page(5))
         self.station_nav = self.nav_button('工位示意图','station',lambda:self.select_page(6))
-        for button in (self.convert_nav,self.defect_nav,self.script_nav,self.camera_nav,self.shipping_nav,self.station_nav,self.annotation_nav):
-            bar.addWidget(button)
+        self.tools = ToolStrip([
+            self.convert_nav, self.defect_nav, self.script_nav, self.camera_nav,
+            self.shipping_nav, self.station_nav, self.annotation_nav,
+        ], navigation)
+        bar.addWidget(self.tools)
         bar.addStretch()
         self.nav_utility = []
         for label,kind,slot in [('使用说明','help',self.help),('调试日志','log',self.open_diagnostics),
@@ -178,6 +183,8 @@ class ToolboxWindow(QMainWindow):
         set_state_provider(self.diagnostic_state)
         from update_ui import UpdateController
         self.updates = UpdateController(self)
+        self.guide = Walkthrough(self)
+        self.pages.currentChanged.connect(self.guide.page_changed)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -200,21 +207,36 @@ class ToolboxWindow(QMainWindow):
     def open_system_settings(self):
         current = self.property('vtTheme')
         dialog = AppearanceDialog(current, self)
+        self.updates.settings_open = True
         try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
+            result = dialog.exec()
+            if result == 3:
+                QTimer.singleShot(0, self.updates.restart)
+                return
+            if result == 2:
+                self.guide.replay(dialog.guide_page.currentData(), dialog.portrait_path)
+                return
+            if result != QDialog.DialogCode.Accepted:
                 return
             key = dialog.selected_theme()
-            if key == current:
-                return
+            order = self.tools.default_order if dialog.reset.isChecked() else self.tools.order
+            sorting = dialog.sorting.isChecked()
+            motion = dialog.motion.isChecked()
             try:
-                save_theme(key)
+                save_preferences(theme=key, toolOrder=order, sorting=sorting, motion=motion,
+                                 portrait=dialog.portrait_path)
             except OSError as exc:
                 QMessageBox.warning(self, '系统设置', str(exc))
                 return
-            self.setProperty('vtTheme', key)
-            self.setStyleSheet(STYLESHEETS[key])
-            self.refresh_theme_details()
+            self.tools.sorting = sorting
+            self.tools.motion = motion
+            self.tools.set_order(order)
+            if key != current:
+                self.setProperty('vtTheme', key)
+                self.setStyleSheet(STYLESHEETS[key])
+                self.refresh_theme_details()
         finally:
+            self.updates.settings_open = False
             dialog.deleteLater()
 
     def open_diagnostics(self):
@@ -295,7 +317,7 @@ class ToolboxWindow(QMainWindow):
             self.annotation.tabs.setCurrentIndex(self.annotation.tabs.count() - 1)
             return
         guides = {
-            0: ('尺寸与原点', '选择图片文件夹，设置目标宽高和填充颜色，检查预览后开始转换。XML 可随图原样复制。'),
+            0: ('尺寸与原点', '导入图片文件夹，设置目标宽高和填充颜色，检查预览后开始转换。保留标注时同步 VT 图像路径与索引。'),
             2: ('脚本生成与测试', '打开 SOL 并选择脚本，导入变量和次品分类。离线测试通过后可暂存或编译并另存方案。'),
             3: ('相机参数', '选择相机并填写材料尺寸与工作距离。线扫在「倍分频」填写编码器条件，生成计划后再写入相机。'),
             4: ('发货清单', '编辑各节点的配件和数量。方案可先保存草稿，校验缺件后导出 Excel。'),
@@ -327,14 +349,17 @@ class ToolboxWindow(QMainWindow):
         return self.ask_close('\n'.join(text for _,text in items)+'\n\n关闭后这些内容会丢失。')
 
     def ask_close(self,text):
-        box=QMessageBox(QMessageBox.Icon.Warning,'关闭 VT STUDIO 工具箱',text,QMessageBox.StandardButton.NoButton,self)
+        box=QMessageBox(QMessageBox.Icon.Warning,f'关闭 {PRODUCT_NAME}',text,QMessageBox.StandardButton.NoButton,self)
         close=box.addButton('仍要关闭',QMessageBox.ButtonRole.DestructiveRole)
         keep=box.addButton('取消',QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(keep);box.setEscapeButton(keep);box.exec()
         return box.clickedButton() is close
 
     def closeEvent(self, event):
-        if self.station.is_busy():
+        if self.updates.busy and self.updates.phase in ('downloading', 'installing'):
+            self.statusBar().showMessage('正在安装更新，完成后再关闭。', 5000)
+            event.ignore()
+        elif self.station.is_busy():
             self.select_page(6)
             self.station.notify('SolidWorks 正在出图，请等待导出完成。', True)
             event.ignore()
@@ -347,7 +372,8 @@ class ToolboxWindow(QMainWindow):
                 self.defect.notify('仍在处理图片，请取消当前任务并等待结束后再关闭。',True)
             elif self.script.is_busy():
                 self.select_page(2)
-                self.script.notify('脚本测试或 SOL 操作正在执行，完成后再关闭窗口。',True)
+                self.script.notify('脚本助手正在工作，可在「脚本助手」中停止。' if self.script.assistant.job else
+                                   '脚本测试或 SOL 操作正在执行，完成后再关闭窗口。',True)
             elif self.camera.is_busy():
                 self.select_page(3)
                 self.camera.notify('相机操作正在执行，请等待完成后再关闭窗口。',True)
@@ -356,9 +382,12 @@ class ToolboxWindow(QMainWindow):
                 self.annotation.message('标注助手正在连接，请等待完成后再关闭窗口。',True)
             event.ignore()
         elif self.camera.io_worker is not None:
-            self.camera.io_finished.connect(self.close,Qt.ConnectionType.SingleShotConnection)
+            if self.updates.restart_requested:
+                self.statusBar().showMessage('等待相机操作结束后再重启。', 5000)
+            else:
+                self.camera.io_finished.connect(self.close, Qt.ConnectionType.SingleShotConnection)
             event.ignore()
-        elif not self.confirm_close():
+        elif not self.confirm_close() or not self.updates.launch_after_close_checks():
             event.ignore()
         else:
             self.shipping.flush_draft()

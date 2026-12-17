@@ -7,7 +7,7 @@ using System.Web.Script.Serialization;
 
 namespace PenBridge {
     /// <summary>
-    /// Windowless receiver managed by the VT toolbox over stdin/stdout (one JSON object per line).
+    /// Windowless receiver managed by VA Toolkit over stdin/stdout (one JSON object per line).
     /// Commands: state, auto, observe, control, screen DEVICE, calibrate begin|end,
     /// mapping KEY a b c d e f | mapping KEY none, unlock, stop.
     /// </summary>
@@ -57,9 +57,18 @@ namespace PenBridge {
                     capture.Mode = () => mode;
                     capture.Spacedesk = () => spacedesk.Report;
                     capture.CalibrationPoint = (u, v, raw, key) => Emit(new { type = "calibration", u, v, raw, key });
-                    bridge.Start(18765);
-                    capture.Start();
-                    Emit(new { type = "ready", code, elevated = CaptureNative.Elevated() });
+                    // The package probe runs alongside a live toolbox. Let Windows
+                    // allocate two loopback ports without changing the USB endpoints.
+                    bool probe = args.Length == 1 && args[0] == "--package-probe";
+                    bridge.Start(probe ? 0 : 18765);
+                    if (probe) {
+                        capture.Start(0);
+                        Emit(new { type = "ready", code, elevated = CaptureNative.Elevated(),
+                                   bridgePort = bridge.Port, capturePort = capture.Port });
+                    } else {
+                        capture.Start();
+                        Emit(new { type = "ready", code, elevated = CaptureNative.Elevated() });
+                    }
                     string command;
                     while ((command = reader.ReadLine()) != null && command != "stop") {
                         if (command == "observe") {

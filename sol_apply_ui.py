@@ -45,7 +45,7 @@ class SolApplyJob(QThread):
 class SolApplyDialog(QDialog):
     def __init__(self,path,module,config,parent=None,password=None):
         super().__init__(parent);self.setWindowTitle('应用脚本到 SOL');self.resize(720,490)
-        self.plan=plan_application(config,module);self.path=Path(path)
+        self.plan=plan_application(config,module,auto_link=True);self.path=Path(path)
         root=QVBoxLayout(self);root.setSpacing(12)
         title=QLabel(module['flow']+' / '+module['name']+' · ID '+module['id']);title.setWordWrap(True)
         title.setTextFormat(Qt.TextFormat.PlainText);title.setStyleSheet('font-size:16px;font-weight:600;');root.addWidget(title)
@@ -65,10 +65,24 @@ class SolApplyDialog(QDialog):
         summary=QPlainTextEdit();summary.setReadOnly(True)
         lines=['沿用已有变量与原绑定：'+str(len(self.plan['preserved']))+' 项']
         lines+=['AI 判定：'+('启用' if self.plan['ai_enabled'] else '关闭（兼容AI输入不参与判定）')]
+        for source in self.plan['ai_sources']:
+            state='启用' if self.plan['ai_enabled'] and source['enabled'] else '停用'
+            lines.append(f"  {source['name']} · {state} · {source['result']} / {source['labels']}")
+        linked=set()
+        for route in module.get('ai_routes',[]):
+            if route['issue']:
+                lines.append('未自动关联 · '+route['name']+' · '+route['issue'])
+                continue
+            for item in route['pending']:
+                if item in self.plan['bindings']:
+                    linked.add(item['port'])
+                    origin=route['name'] if item['output']=='ClassName' else route['judge_name']
+                    lines.append(f"  新增关联  {origin} #{item['src']}.{item['output']}(All) → {item['port']}")
         lines+=['  '+r['direction']+'  '+r['name']+' ('+r['type']+')' for r in self.plan['preserved']]
         lines+=['新增变量：'+str(len(self.plan['added']))+' 项（原变量不删除、不重命名）']
         lines+=['  '+r['direction']+'  '+r['name']+' ('+r['type']+')' for r in self.plan['added']]
-        if any(r['direction']=='输入' for r in self.plan['added']):lines+=['新增输入未绑定，上游来源请在 VM 中配置。']
+        pending=[r['name'] for r in self.plan['added'] if r['direction']=='输入' and r['name'] not in linked]
+        if pending:lines.append('新增输入未绑定，请在 VM 配置上游 · '+'、'.join(pending))
         lines+=['不会运行检测流程。新方案保持原密码；替换所选模块的全部脚本源码。']
         summary.setPlainText('\n'.join(lines));root.addWidget(summary,1)
         self.error=QLabel();self.error.setWordWrap(True);self.error.setTextFormat(Qt.TextFormat.PlainText);root.addWidget(self.error)

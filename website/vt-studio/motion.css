@@ -1,0 +1,217 @@
+/* VA Toolkit — lens calibration. All animation is progressive enhancement. */
+.boot-overlay.vmx-intro[hidden] { display: none !important; }
+
+.boot-overlay.vmx-intro {
+  --vmx-ready: 1;
+  --vmx-ink: #efeee7;
+  --vmx-lime: #d7ff53;
+  --vmx-d: min(98vw, 84vh, 820px);
+  position: fixed;
+  inset: 0;
+  z-index: 2147481000;
+  display: block;
+  overflow: hidden;
+  background: transparent;
+  color: var(--vmx-ink);
+  pointer-events: auto;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  isolation: isolate;
+  animation: vmx-lifetime 1650ms linear both;
+}
+@supports (height: 1svh) {
+  .boot-overlay.vmx-intro { --vmx-d: min(98vw, 84svh, 820px); }
+}
+.vmx-cover {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at 50% 42%, #1b1e20, #0b0d0f 53%, #050607 100%);
+  animation: vmx-aperture 605ms 1010ms cubic-bezier(.64,.05,.4,1) both;
+}
+.vmx-instrument {
+  position: relative;
+  width: var(--vmx-d);
+  height: var(--vmx-d);
+  animation: vmx-focus 1560ms linear both;
+}
+.vmx-dial {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.vmx-rotor, .vmx-scale, .vmx-index, .vmx-brackets {
+  transform-box: view-box;
+  transform-origin: center;
+}
+.vmx-rotor { animation: vmx-rotor 1540ms linear both; }
+.vmx-scale { animation: vmx-scale 1520ms linear both; }
+.vmx-index { animation: vmx-index 880ms cubic-bezier(.2,.9,.2,1) both; }
+.vmx-brackets { animation: vmx-lock 1240ms linear both; }
+.vmx-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  inset: 0;
+  animation: vmx-identity 1140ms linear both;
+}
+.vmx-word {
+  font: 800 calc(var(--vmx-d)*.06)/1 var(--sans, Arial, Helvetica, sans-serif);
+  text-transform: uppercase;
+  white-space: nowrap;
+  letter-spacing: -.075em;
+}
+.vmx-word b { color: var(--vmx-lime); font-weight: 800; }
+.vmx-sub {
+  font: 500 max(.75rem, calc(var(--vmx-d)*.016))/1.2 var(--mono, ui-monospace, Consolas, monospace);
+  margin-top: .8em;
+  letter-spacing: .14em;
+  color: #c3c6bf;
+}
+@media (max-width: 520px), (max-height: 620px) {
+  .vmx-sub { display: none; }
+}
+.vmx-intro .vmx-skip {
+  display: flex;
+  position: absolute;
+  right: max(18px, env(safe-area-inset-right), 3.2vw);
+  bottom: max(18px, env(safe-area-inset-bottom), 3.2vh);
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 0 12px;
+  min-width: 86px;
+  min-height: 46px;
+  background: none;
+  border: 0;
+  border-radius: 2px;
+  color: #d5d8d0;
+  cursor: pointer;
+  font: 500 .875rem/1 system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  animation: vmx-skip 1380ms linear both;
+}
+.vmx-intro .vmx-skip:focus-visible {
+  outline: 2px solid var(--vmx-lime);
+  outline-offset: 1px;
+}
+.vmx-intro .vmx-skip:is(:hover,:focus-visible) { color: var(--vmx-lime); }
+
+/* The octagonal pupil cuts directly into the cover, revealing the real site.
+   In engines without clip-path support the independent lifetime fades it out. */
+@keyframes vmx-aperture {
+  from { clip-path: polygon(
+    0 0,100% 0,100% 100%,0 100%,0 0,
+    50% 50%,50% 50%,50% 50%,50% 50%,50% 50%,50% 50%,50% 50%,50% 50%,50% 50%
+  ); }
+  to { clip-path: polygon(
+    0 0,100% 0,100% 100%,0 100%,0 0,
+    calc(50% - 30vmax) calc(50% - 72vmax),
+    calc(50% - 72vmax) calc(50% - 30vmax),
+    calc(50% - 72vmax) calc(50% + 30vmax),
+    calc(50% - 30vmax) calc(50% + 72vmax),
+    calc(50% + 30vmax) calc(50% + 72vmax),
+    calc(50% + 72vmax) calc(50% + 30vmax),
+    calc(50% + 72vmax) calc(50% - 30vmax),
+    calc(50% + 30vmax) calc(50% - 72vmax),
+    calc(50% - 30vmax) calc(50% - 72vmax)
+  ); }
+}
+@keyframes vmx-lifetime {
+  0%, 81% { opacity: 1; visibility: visible; pointer-events: auto; }
+  82% { pointer-events: none; }
+  100% { opacity: 0; visibility: hidden; pointer-events: none; }
+}
+@keyframes vmx-focus {
+  0% { transform: scale(.86); animation-timing-function: cubic-bezier(.15,.79,.25,1); }
+  39%, 63% { transform: scale(1); animation-timing-function: cubic-bezier(.55,.04,.49,1); }
+  100% { transform: scale(1.34); }
+}
+@keyframes vmx-rotor {
+  0% { transform: rotate(-56deg); animation-timing-function: cubic-bezier(.2,.8,.22,1); }
+  51%, 63% { transform: rotate(8deg); animation-timing-function: cubic-bezier(.6,.02,.24,1); }
+  100% { transform: rotate(137deg); }
+}
+@keyframes vmx-scale {
+  0% { transform: rotate(54deg); animation-timing-function: cubic-bezier(.23,.84,.17,1); }
+  45%, 65% { transform: rotate(0); animation-timing-function: cubic-bezier(.64,0,.38,1); }
+  100% { transform: rotate(-52deg); }
+}
+@keyframes vmx-index {
+  from { opacity: .15; transform: rotate(-25deg) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes vmx-lock {
+  0%, 10% { opacity: 0; transform: scale(1.42); animation-timing-function: cubic-bezier(.08,.76,.21,1); }
+  34%, 62% { opacity: 1; transform: scale(1); }
+  70%, 82% { opacity: 1; transform: scale(.95); }
+  95%, 100% { opacity: 0; transform: scale(1.4); }
+}
+@keyframes vmx-identity {
+  0%, 11% { opacity: 0; transform: translateY(9px); animation-timing-function: ease-out; }
+  32%, 84% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: scale(1.04); }
+}
+@keyframes vmx-skip {
+  0%, 86% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* Chapters use independent translate, leaving component transforms intact. */
+.vmx-arrive { animation: vmx-arrive 680ms cubic-bezier(.16,.88,.27,1) backwards; }
+@supports (animation-timeline: view()) and (animation-range: entry 0% cover 18%) {
+  .vmx-chapter:not(:focus-within,:target) {
+    animation: vmx-arrive auto cubic-bezier(.22,.72,.26,1) backwards;
+    animation-timeline: view();
+    animation-range: entry 0% cover 18%;
+  }
+}
+@keyframes vmx-arrive {
+  from { opacity: .08; translate: 0 22px; }
+  to { opacity: 1; translate: 0 0; }
+}
+:where(.stage.vmx-anchor) { position: relative; }
+.vmx-pass {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  contain: strict;
+}
+.vmx-pass::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 21%;
+  left: 0;
+  background:
+    linear-gradient(90deg, transparent, #d7ff5314 95%, transparent 99%),
+    linear-gradient(#d7ff5300, #d7ff53ad 45%, #efffc0c2 55%, #d7ff5300) right / 1px 100% no-repeat;
+  animation: vmx-scan 655ms cubic-bezier(.37,.03,.3,.99) both;
+}
+@keyframes vmx-scan {
+  0% { transform: translateX(-105%); opacity: 0; }
+  24%, 56% { opacity: 1; }
+  100% { transform: translateX(490%); opacity: 0; }
+}
+.lab-figure:has(#pause-rig[aria-pressed="true"]) .vmx-pass { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-overlay.vmx-intro { animation: vmx-lifetime 1100ms steps(1, end) both !important; }
+  .boot-overlay.vmx-intro *, .vmx-arrive, .vmx-chapter { animation: none !important; }
+  .vmx-pass { display: none; }
+}
+@media (scripting: none) {
+  [data-replay-intro] { display: none; }
+}
+@media print {
+  .boot-overlay.vmx-intro, .vmx-pass, [data-replay-intro] { display: none !important; }
+  .vmx-chapter, .vmx-arrive { animation: none !important; }
+}

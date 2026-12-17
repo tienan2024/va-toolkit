@@ -16,6 +16,8 @@ a = Analysis(
            (str(project / 'legacy' / 'README.md'), 'legacy'),
            (str(project / 'legacy' / 'provenance.json'), 'legacy'),
            (str(project / 'assets' / 'check.svg'), 'assets'),
+           (str(project / 'assets' / 'guide.png'), 'assets'),
+           (str(project / 'skills' / 'va-toolkit'), 'skills/va-toolkit'),
            (str(project / 'assets' / 'chevron-down.svg'), 'assets'),
            (str(project / 'assets' / 'plus.svg'), 'assets'),
            (str(project / 'assets' / 'minus.svg'), 'assets'),
@@ -44,10 +46,10 @@ a.binaries = [entry for entry in a.binaries
               if Path(entry[0]).name.lower() not in windows_icu_names]
 
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='VTStudioToolbox',
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='VAToolkit',
           debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
           console=False, icon=str(project / 'app.ico'))
-cli_exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='VTStudioCLI',
+cli_exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='VAToolkitCLI',
               debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
               console=True, icon=str(project / 'app.ico'))
-coll = COLLECT(exe, cli_exe, a.binaries, a.datas, strip=False, upx=False, name='VTStudioToolbox')
+coll = COLLECT(exe, cli_exe, a.binaries, a.datas, strip=False, upx=False, name='VAToolkit')

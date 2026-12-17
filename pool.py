@@ -10,7 +10,7 @@ from vt_xml import write_vt_xml
 from engine import (Asset, Settings, SynthesisError, VERSION, MAX_RECIPE_BYTES,
                     asset_dict, asset_from_dict, choice_stream, load_image, load_recipe,
                     synthesize, with_retries, write_json, write_recipe_bytes, batch_output_root,
-                    SCHEMA, generation_counts, settings_payload)
+                    SCHEMA, generation_counts, sample_output_paths, settings_payload)
 
 POOL_SCHEMA = 'vt-defect-pool/1'
 MAX_POOL_ENTRIES = 200
@@ -177,14 +177,11 @@ def generate_pool_batch(ok_paths, entries, settings, output_root, progress=None,
                     except InterruptedError:
                         summary['status']='cancelled';return summary
                     summary['retried_samples']+='seed_retries' in record
-                    stem=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',path.stem)[:80]
-                    name=f'{stem}_syn_{done+1:06d}'
-                    record.update(source_ok=str(path),split_group=str(path),image=f'images/{name}.bmp',
-                                  mask=f'masks/{name}.png',annotation=f'annotations/{name}.json')
+                    name, paths = sample_output_paths(path, done + 1, settings)
+                    record.update(source_ok=str(path), split_group=str(path), **paths)
                     output.save(run/record['image'],format='BMP')
                     mask.save(run/record['mask'],format='PNG')
                     if settings.export_vt_xml:
-                        record['vt_xml']=f'images/{name}.xml'
                         write_vt_xml(run/record['vt_xml'],run/record['image'],record,mask)
                     write_json(run/record['annotation'],record)
                     manifest.write(json.dumps(record,ensure_ascii=False)+'\n');manifest.flush()

@@ -9,6 +9,7 @@ from code_preview import CSharpPreview
 from script_variables import VariablesPanel
 from sol_apply_ui import SolApplyDialog,SolApplyJob
 from sol_reader import classification_groups
+from sol_ai import route_channels
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
     QLineEdit,QCheckBox,QPushButton,QSplitter,QScrollArea,QTableWidget,
     QTableWidgetItem,QHeaderView,QAbstractItemView,QTabWidget,QPlainTextEdit,
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabe
 
 from script_generator import (default_config,validate_config,generate_sources,variable_rows,
     run_cases,run_regression,user_regions,parse_ngtype,ScriptError,
-    port_name,physical_inputs,rename_identifiers,FIXED_INPUTS,OUTPUTS)
+    port_name,physical_inputs,rename_identifiers,FIXED_INPUTS,OUTPUTS,ai_sources,detect_ai_sources)
 
 
 class AdaptiveRuleTable(QTableWidget):
@@ -76,8 +77,6 @@ class ScriptPage(QWidget):
         self.product=QLineEdit();self.product.setPlaceholderText('例如：女童内装 / 成人纸尿裤')
         form=QFormLayout();form.addRow('产品名称',self.product);left.addLayout(form)
         self.use_ai=QCheckBox('此产品启用 AI 类别判定');self.use_ai.setMinimumHeight(28);left.addWidget(self.use_ai)
-        fixed=QLabel('固定输入保留 aiResult、NGtype、Label_name、speed、起始存图速度。关闭 AI 后仅由独立信号判定。')
-        fixed.setObjectName('Subtle');fixed.setWordWrap(True);left.addWidget(fixed)
         files=QHBoxLayout()
         self.open_button=self.button('打开产品配置',self.open_config,files)
         self.save_button=self.button('保存产品配置',self.save_config,files);left.addLayout(files)
@@ -86,19 +85,38 @@ class ScriptPage(QWidget):
         self.ngtype_text.setToolTip('自动按-拆分，顺序就是输出位顺序；无需逐项建立类型。');left.addWidget(self.ngtype_text)
         self.type_summary=QLabel();self.type_summary.setObjectName('Subtle');self.type_summary.setWordWrap(True)
         self.type_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse);left.addWidget(self.type_summary)
+        actions=QHBoxLayout()
+        actions.addWidget(self.section('AI 检测模块'))
+        actions.addStretch()
+        self.button('添加 AI',self.add_ai,actions)
+        self.button('删除选中',self.remove_ai,actions)
+        left.addLayout(actions)
+        self.route_summary=QLabel()
+        self.route_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.route_summary.setObjectName('Subtle')
+        self.route_summary.setWordWrap(True)
+        self.route_summary.hide()
+        left.addWidget(self.route_summary)
+        self.channels=self.table(['启用 · 模块名','判定变量','标签数组'],adaptive=True)
+        self.channels.setToolTip('双击修改模块名或端口名。取消勾选后保留端口，不参与判定。')
+        self.channels.itemChanged.connect(self.channel_edited)
+        left.addWidget(self.channels)
+        left.addWidget(self.section('AI 标签归一化 · 指定来源优先，同组首条生效'))
+        self.aliases=self.table(['匹配','原标签','归入类型','来源'],adaptive=True);left.addWidget(self.aliases)
+        self.aliases.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Fixed)
+        self.aliases.setColumnWidth(0,62)
+        actions=QHBoxLayout();self.add_alias_button=self.button('添加规则',lambda:self.add_alias(),actions)
+        self.delete_alias_button=self.button('删除规则',lambda:self.delete_row(self.aliases),actions);actions.addStretch();left.addLayout(actions)
         left.addWidget(self.section('产品独立信号 · 0 异常 / 1 正常'))
         self.signals=self.table(['输入变量名（XXXResult）','对应 NG 类型'],adaptive=True);left.addWidget(self.signals)
         actions=QHBoxLayout();self.button('添加信号',lambda:self.add_signal(),actions)
         self.button('删除信号',lambda:self.delete_row(self.signals),actions);actions.addStretch();left.addLayout(actions)
-        left.addWidget(self.section('AI 标签归一化 · 首条匹配生效'))
-        self.aliases=self.table(['匹配方式','原标签文字','归入 NG 类型'],adaptive=True);left.addWidget(self.aliases)
-        actions=QHBoxLayout();self.add_alias_button=self.button('添加规则',lambda:self.add_alias(),actions)
-        self.delete_alias_button=self.button('删除规则',lambda:self.delete_row(self.aliases),actions);actions.addStretch();left.addLayout(actions)
         self.imported=QLabel('生成代码包含两个 USER CODE 保留区。');self.imported.setWordWrap(True);self.imported.setObjectName('Subtle');left.addWidget(self.imported)
         actions=QHBoxLayout();self.button('导入用户区域',self.import_regions,actions)
         self.clear_regions_button=self.button('恢复表格生成',self.clear_regions,actions);left.addLayout(actions)
         left.addStretch()
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(self.config_panel)
+        self.rule_scroll=scroll
         column=QWidget();column.setMinimumWidth(355);column_layout=QVBoxLayout(column);column_layout.setContentsMargins(0,0,0,0)
         column_layout.addWidget(scroll,1);split.addWidget(column)
         right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(8,0,0,0);right_layout.setSpacing(8)
@@ -118,7 +136,10 @@ class ScriptPage(QWidget):
         self.variables.write_requested.connect(self.review_sol_application)
         self.variables.target_changed.connect(self.change_target)
         self.tabs.addTab(self.variables,'变量清单')
-        split.addWidget(right);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([400,800])
+        from script_assistant_ui import ScriptAssistant
+        self.assistant=ScriptAssistant(self)
+        self.tabs.addTab(self.assistant,self.assistant.refresh_avatar(),'脚本助手')
+        split.addWidget(right);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([475,760])
         self.progress=QProgressBar();self.progress.setTextVisible(False);self.progress.setFixedHeight(5);self.progress.hide();root.addWidget(self.progress)
         self.message=QLabel('打开 SOL 并选择目标脚本模块，配置规则后点击“应用脚本到 SOL”。');self.message.setObjectName('Message');self.message.setWordWrap(True);root.addWidget(self.message)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
@@ -160,13 +181,95 @@ class ScriptPage(QWidget):
     def changed(self,*args):
         if not self._loading:self.timer.start(200)
 
+    def channel_rows(self):
+        return [dict(name=self.text(self.channels,i,0),result=self.text(self.channels,i,1),
+                     labels=self.text(self.channels,i,2),
+                     enabled=self.channels.item(i,0).checkState()==Qt.CheckState.Checked)
+                for i in range(self.channels.rowCount())]
+
+    def set_channels(self,rows):
+        loading=self._loading
+        self._loading=True
+        self.channels.clearContents()
+        self.fill(self.channels,[(s['name'],s['result'],s['labels']) for s in rows])
+        for i,s in enumerate(rows):
+            item=self.channels.item(i,0)
+            item.setCheckState(Qt.CheckState.Checked if s['enabled'] else Qt.CheckState.Unchecked)
+            item.setData(Qt.ItemDataRole.UserRole,s['name'])
+        self._loading=loading
+
+    def channel_edited(self,item):
+        if self._loading:
+            return
+        if item.column()==0:
+            old=item.data(Qt.ItemDataRole.UserRole)
+            new=item.text().strip()
+            if old and old!=new and new:
+                self._loading=True
+                for row in range(self.aliases.rowCount()):
+                    combo=self.aliases.cellWidget(row,3)
+                    if combo and combo.currentData()==old:
+                        combo.setItemData(combo.currentIndex(),new)
+                        combo.setItemText(combo.currentIndex(),new)
+                item.setData(Qt.ItemDataRole.UserRole,new)
+                self._loading=False
+        self.changed()
+
+    def add_ai(self):
+        rows=self.channel_rows()
+        if len(rows)>=32:
+            self.notify('最多支持 32 路 AI。',True)
+            return
+        used={v for row in rows for v in (row['name'],row['result'],row['labels'])}
+        number=2
+        while used & {f'AI {number}',f'aiResult{number}',f'Label_name{number}'}:
+            number+=1
+        rows.append(dict(name=f'AI {number}',result=f'aiResult{number}',labels=f'Label_name{number}',enabled=True))
+        self.set_channels(rows)
+        self.channels.selectRow(len(rows)-1)
+        self.use_ai.setChecked(True)
+        self.refresh()
+
+    def remove_ai(self):
+        i=self.channels.currentRow()
+        rows=self.channel_rows()
+        if i<0:
+            self.notify('请先选中一行 AI 模块。',True)
+            return
+        if len(rows)==1:
+            self.use_ai.setChecked(False)
+            self.refresh()
+            self.notify('已关闭 AI 判定，保留最后一组兼容输入。')
+            return
+        if any(self.target_value(self.aliases,j,3)==rows[i]['name'] for j in range(self.aliases.rowCount())):
+            self.notify('请先移除或改派该模块的标签规则。',True)
+            return
+        rows.pop(i)
+        # Notes belong to a specific port, not to a row that shifts on deletion.
+        notes=self.variable_notes
+        self.variable_notes={k:v for k,v in notes.items() if not k.startswith('ai:') and k not in ('aiResult','Label_name')}
+        for j in range(len(rows)):
+            for field,first in [('result','aiResult'),('labels','Label_name')]:
+                old=j if j<i else j+1
+                key=first if not old else f'ai:{old+1}:{field}'
+                if key in notes:
+                    self.variable_notes[first if not j else f'ai:{j+1}:{field}']=notes[key]
+        self.set_channels(rows)
+        self.refresh()
+
     def read_config(self):
+        rows=self.channel_rows()
+        ports=dict(self.ports,aiResult=rows[0]['result'],Label_name=rows[0]['labels'])
         note_keys=set(dict(FIXED_INPUTS+OUTPUTS))|{'signal:'+self.text(self.signals,i,0) for i in range(self.signals.rowCount())}
+        note_keys.update(f'ai:{i}:{field}' for i in range(2,len(rows)+1) for field in ('result','labels'))
+        scoped=any(self.target_value(self.aliases,i,3) for i in range(self.aliases.rowCount()))
+        extra={} if not scoped and rows==ai_sources({'ports':ports}) else {'ai_sources':rows}
         return validate_config({'schema':'vt-script-product/1','product':self.product.text(),'use_ai':self.use_ai.isChecked(),
-            'types':parse_ngtype(self.ngtype_text.text()),'ports':self.ports,'variable_notes':{k:v for k,v in self.variable_notes.items() if k in note_keys},
+            'types':parse_ngtype(self.ngtype_text.text()),'ports':ports,**extra,'variable_notes':{k:v for k,v in self.variable_notes.items() if k in note_keys},
             'signals':[{'name':self.text(self.signals,i,0),'type':self.target_value(self.signals,i,1)} for i in range(self.signals.rowCount())],
             'aliases':[{'match':{'包含':'contains','等于':'exact'}.get(self.text(self.aliases,i,0),self.text(self.aliases,i,0)),
-                        'value':self.text(self.aliases,i,1),'type':self.target_value(self.aliases,i,2)} for i in range(self.aliases.rowCount())]})
+                        'value':self.text(self.aliases,i,1),'type':self.target_value(self.aliases,i,2),
+                        'source':self.target_value(self.aliases,i,3)} for i in range(self.aliases.rowCount())]})
 
     @staticmethod
     def target_value(table,row,column):
@@ -175,39 +278,45 @@ class ScriptPage(QWidget):
 
     def sync_targets(self,types):
         loading=self._loading;self._loading=True
-        for table,column in ((self.signals,1),(self.aliases,2)):
+        for table,column in ((self.signals,1),(self.aliases,2),(self.aliases,3)):
+            options=[s['name'] for s in self.channel_rows()] if column==3 else types
             for row in range(table.rowCount()):
                 old=self.target_value(table,row,column)
                 choice=QComboBox()
-                if old and old not in types:
-                    choice.addItem('未匹配：'+old,old);choice.model().item(0).setEnabled(False)
-                for name in types:choice.addItem(name,name)
+                if table is self.aliases:
+                    choice.setStyleSheet('QComboBox { padding: 3px 21px 3px 5px; } QComboBox::drop-down { width: 20px; }')
+                if column==3:choice.addItem('全部来源','')
+                if old and old not in options:
+                    choice.addItem('未匹配：'+old,old);choice.model().item(choice.count()-1).setEnabled(False)
+                for name in options:choice.addItem(name,name)
                 index=choice.findData(old);choice.setCurrentIndex(max(0,index))
-                choice.setToolTip('目标类型由 NGtype 自动解析。')
+                choice.setToolTip(choice.currentText())
                 table.setCellWidget(row,column,choice);choice.currentIndexChanged.connect(self.changed)
         self._loading=loading
 
     def load_config(self,config,previous=None,ngtype_source=None):
         c=validate_config(config);self._loading=True
         self.ports=dict(c.get('ports',{}));self.variable_notes=dict(c.get('variable_notes',{}))
+        self.set_channels(ai_sources(c))
         self.product.setText(c['product']);self.use_ai.setChecked(c['use_ai'])
         self.ngtype_text.setText('-'.join(c['types']))
         self.signals.clearContents();self.aliases.clearContents()
         self.fill(self.signals,[[r['name'],r['type']] for r in c['signals']])
-        self.fill(self.aliases,[[{'contains':'包含','exact':'等于'}[r['match']],r['value'],r['type']] for r in c['aliases']])
+        self.fill(self.aliases,[[{'contains':'包含','exact':'等于'}[r['match']],r['value'],r['type'],r.get('source','')] for r in c['aliases']])
         self.previous=previous;self.ngtype_source=ngtype_source;self._loading=False;self.refresh()
 
     def form_state(self):
         """The rule panel as typed, valid or not, so leaving a module never discards it."""
         signals=tuple((self.text(self.signals,i,0),self.target_value(self.signals,i,1)) for i in range(self.signals.rowCount()))
-        aliases=tuple((self.text(self.aliases,i,0),self.text(self.aliases,i,1),self.target_value(self.aliases,i,2))
+        aliases=tuple((self.text(self.aliases,i,0),self.text(self.aliases,i,1),self.target_value(self.aliases,i,2),self.target_value(self.aliases,i,3))
                       for i in range(self.aliases.rowCount()))
         return (self.product.text(),self.use_ai.isChecked(),self.ngtype_text.text(),signals,aliases,
-                tuple(sorted(self.ports.items())),tuple(sorted(self.variable_notes.items())),self.previous,self.ngtype_source)
+                tuple(sorted(self.ports.items())),tuple(sorted(self.variable_notes.items())),self.previous,self.ngtype_source,self.channel_rows())
 
     def restore_form(self,state):
-        product,use_ai,ngtype,signals,aliases,ports,notes,previous,source=state
+        product,use_ai,ngtype,signals,aliases,ports,notes,previous,source,channels=state
         self._loading=True
+        self.set_channels(channels)
         self.ports=dict(ports);self.variable_notes=dict(notes)
         self.product.setText(product);self.use_ai.setChecked(use_ai);self.ngtype_text.setText(ngtype)
         self.signals.clearContents();self.aliases.clearContents()
@@ -233,7 +342,9 @@ class ScriptPage(QWidget):
 
     def refresh(self):
         config=self._refresh()
+        self.show_routes(self.variables.selected_module())
         if self.active_target in self.baselines:self.update_stage_markers()
+        self.assistant.sync_state()
         return config
 
     def _refresh(self):
@@ -262,12 +373,13 @@ class ScriptPage(QWidget):
             self.signals.setEnabled(True)
             self.imported.setText('已保留导入的两个 USER CODE 区；代码内容优先于映射表。' if self.previous else '生成代码包含 IndependentJudge / LabelNormalize 两个 USER CODE 区。')
             self.clear_regions_button.setEnabled(self.previous is not None)
-            self.ai_result.setEnabled(c['use_ai']);self.labels.setEnabled(c['use_ai']);self.array_state.setEnabled(c['use_ai'])
+            self.sync_ai_tests(c)
             if changed:
                 self.test_status.setText('代码已更新，请重新运行测试。')
                 self.regression_values.setRowCount(0)
                 self.fill(self.output_values,[[r['name'],r['type'],'等待测试'] for r in variable_rows(c) if r['direction']=='输出'])
-            self.notify('代码与变量清单已更新。'+('无 AI 模式：保留兼容输入，不读取标签。' if not c['use_ai'] else 'Label_name 使用数组 API 整组读取。'))
+            count=sum(s['enabled'] for s in ai_sources(c)) if c['use_ai'] else 0
+            self.notify('代码与变量清单已更新。'+('无 AI 模式：保留兼容输入，不读取标签。' if not count else f'已启用 {count} 路 AI，分别读取标签数组。'))
             return c
         except Exception as exc:
             self.sources={}
@@ -282,13 +394,21 @@ class ScriptPage(QWidget):
     def edit_variable(self,key,name,note):
         try:
             c=self.read_config();old=port_name(c,key)
-            if key.startswith('signal:'):
+            if key.startswith('ai:'):
+                _,number,field=key.split(':')
+                row=c['ai_sources'][int(number)-1]
+                old=row[field]
+                row[field]=name
+                c.setdefault('variable_notes',{})[key]=note
+            elif key.startswith('signal:'):
                 old=key[7:]
                 for row in c['signals']:
                     if row['name']==old:row['name']=name
                 notes=c.setdefault('variable_notes',{});notes.pop(key,None);notes['signal:'+name]=note
             else:
                 c.setdefault('ports',{})[key]=name;c.setdefault('variable_notes',{})[key]=note
+                if 'ai_sources' in c and key in ('aiResult','Label_name'):
+                    c['ai_sources'][0]['result' if key=='aiResult' else 'labels']=name
             c=validate_config(c)
             previous=rename_identifiers(self.previous,{old:name}) if self.previous else None
             self.load_config(c,previous,self.ngtype_source)
@@ -296,13 +416,64 @@ class ScriptPage(QWidget):
             if self.config:self.variables.set_template(variable_rows(self.config))
             self.notify(str(exc),True)
 
+    def sol_channels(self,module):
+        mapped=route_channels(module)
+        claimed={s[k] for s in mapped for k in ('result','labels')}
+        extra=detect_ai_sources([p for p in module['inputs'] if p['name'] not in claimed],
+                                self.channel_rows() if self else ())
+        if module.get('ai_routes'):
+            for row in extra:
+                row['enabled']=False
+        return mapped+[s for s in extra if not claimed.intersection((s['result'],s['labels']))]
+
+    def show_routes(self,module):
+        self.route_summary.setVisible(bool(module))
+        if not module:return
+        routes=module.get('ai_routes',[])
+        pairs={(s['result'],s['labels']):s['enabled'] and self.use_ai.isChecked()
+               for s in self.channel_rows()}
+        lines=[]
+        for route in routes:
+            if route['issue']:
+                lines.append(route['name']+' · '+route['issue'])
+                continue
+            state=pairs.get((route['result'],route['labels']))
+            status=('待关联' if route['pending'] else '已关联') if state else ('停用' if state is False else '未选用')
+            lines.append(f"{route['name']} → {route['judge_name']}  ·  {status}")
+        self.route_summary.setText('\n'.join([f'当前流程识别到 {len(routes)} 个 AI 模块',*lines]))
+
+    def auto_channels(self,module):
+        """Apply graph defaults once per fresh target. Keep user drafts and scoped rules."""
+        if not module.get('ai_routes') or self.previous:return
+        try:
+            rows=self.sol_channels(module)
+            if len(rows)>32:raise ScriptError('检测路超过 32 组，需分脚本处理。')
+            old={(s['result'],s['labels']):s for s in self.channel_rows()}
+            for row in rows:
+                match=old.get((row['result'],row['labels']))
+                if match and not re.fullmatch(r'AI \d+',match['name']):
+                    row['name']=match['name']
+                    row['enabled'] &= match['enabled']
+            config=self.read_config()
+            if rows:config['ai_sources']=rows
+            config['use_ai'] &= any(s['enabled'] for s in rows)
+            if self.target_base[0]==default_config():
+                # The demo product's three example signals do not belong to a new script.
+                existing={p['name'] for p in module['inputs']}
+                assigned={s['result'] for s in rows}
+                config['signals']=[s for s in config['signals'] if s['name'] in existing-assigned]
+            self.load_config(config,ngtype_source=self.ngtype_source)
+        except ScriptError as exc:
+            self.notify('请核对 AI 对应关系。'+str(exc),True)
+
     def sol_signals(self,module):
         if not module:raise ScriptError('请先选择脚本模块。')
-        inputs={r['name']:r for r in module['inputs']};outputs={r['name']:r for r in module['outputs']}
+        inputs={r['name']:r for r in module['inputs']};outputs={r['name']:r for r in module['outputs'] if not r.get('placeholder')}
         for name,kind in FIXED_INPUTS:
             if name in inputs and inputs[name]['type']!=kind:raise ScriptError('此模块无法直接套用 NG 模板：标准输入 '+name+' 类型不同。可继续查看原始清单。')
         if set(outputs)-set(dict(OUTPUTS)) or any(n in outputs and outputs[n]['type']!=t for n,t in OUTPUTS):raise ScriptError('此模块输出不符合 NG 模板的四项标准输出；原始变量仍可查看。')
-        signals=[r for r in module['inputs'] if r['name'] not in dict(FIXED_INPUTS)]
+        paired={v for s in ScriptPage.sol_channels(self,module) for v in (s['result'],s['labels'])}
+        signals=[r for r in module['inputs'] if r['name'] not in dict(FIXED_INPUTS) and r['name'] not in paired and not r.get('placeholder')]
         if any(r['type']!='int' or not r['name'].endswith('Result') or r.get('array') for r in signals):raise ScriptError('存在 NG 模板不支持的输入；请使用原始清单参考，不自动推断其逻辑。')
         return signals
 
@@ -332,6 +503,9 @@ class ScriptPage(QWidget):
                 source_picker.addItem('使用左侧手动填写的 NGtype',len(candidates))
                 layout.addWidget(source_picker)
             content=QWidget();form=QFormLayout(content);choices={}
+            for channel in self.sol_channels(module):
+                state='已配对' if channel['enabled'] else '停用'
+                form.addRow(channel['name'],QLabel(f"{channel['result']} / {channel['labels']} · {state}"))
             existing={self.text(self.signals,i,0):self.target_value(self.signals,i,1) for i in range(self.signals.rowCount())}
             for signal in signals:
                 choice=QComboBox()
@@ -418,21 +592,36 @@ class ScriptPage(QWidget):
             source,_=self.sol_classification(module)
             selection=(list(source[1]),source) if source else (parse_ngtype(self.ngtype_text.text()),None)
         types,source=selection
-        missing=not {'aiResult','Label_name'}.issubset({r['name'] for r in module['inputs']})
+        detected=self.sol_channels(module)
+        known={(s['result'],s['labels']):s for s in self.channel_rows()}
+        for channel in detected:
+            old=known.get((channel['result'],channel['labels']))
+            if old:
+                channel['name']=old['name']
+                channel['enabled'] &= old['enabled']
+        missing=not any(s['enabled'] for s in detected)
         aliases=[{'match':{'包含':'contains','等于':'exact'}.get(self.text(self.aliases,i,0),self.text(self.aliases,i,0)),
-                  'value':self.text(self.aliases,i,1),'type':self.target_value(self.aliases,i,2)}
+                  'value':self.text(self.aliases,i,1),'type':self.target_value(self.aliases,i,2),
+                  'source':self.target_value(self.aliases,i,3)}
                  for i in range(self.aliases.rowCount())]
-        retained=[alias for alias in aliases if alias['type'] in types]
+        retained=[alias for alias in aliases if alias['type'] in types and
+                  (not alias['source'] or alias['source'] in {s['name'] for s in detected})]
         config={'schema':'vt-script-product/1','product':self.product.text(),'use_ai':self.use_ai.isChecked() and not missing,
                 'types':types,'aliases':retained,'signals':[{'name':r['name'],'type':mappings.get(r['name'],'')} for r in signals]}
+        if detected and (detected!=ai_sources({}) or any(a['source'] for a in retained)):
+            config['ai_sources']=detected
         self.load_config(config,ngtype_source=source)
         self.runtime_types.setText('-'.join(types))
         self.variables.source.setCurrentIndex(0)
         detail=f'已从「{source[0]}」读取 NGtype。' if source else '未找到适用的次品分类，沿用当前 NGtype。'
         if len(retained)!=len(aliases):
-            detail+=f'已移除 {len(aliases)-len(retained)} 条目标不在本流程的 AI 归类规则，请核对。'
+            detail+=f'已移除 {len(aliases)-len(retained)} 条来源或目标不在本流程的 AI 归类规则，请核对。'
         if missing:
-            detail+='AI 输入不完整，已关闭 AI 判定。'
+            detail+='无可用 AI 输入，已关闭 AI 判定。'
+        else:
+            detail+=f'识别到 {len(detected)} 组 AI 输入。'
+            if any(not s['enabled'] for s in detected):
+                detail+='已停用：'+'、'.join(s['name'] for s in detected if not s['enabled'])
         self.notify('已导入 '+module['flow']+' / '+module['name']+' 的变量。'+detail)
 
     @staticmethod
@@ -462,10 +651,12 @@ class ScriptPage(QWidget):
                 else:
                     staged=self.staged.get(key)
                     self.load_config(*(staged or self.target_base))
+                    if not staged:self.auto_channels(module)
                     self.baselines[key]=self.form_state()
                     if staged:
                         self.runtime_types.setText('-'.join(staged[0]['types']))
                         self.notify('已恢复 '+module['flow']+' / '+module['name']+' 的暂存。')
+        self.show_routes(module)
         self.update_stage_markers()
 
     def update_stage_markers(self):
@@ -496,14 +687,21 @@ class ScriptPage(QWidget):
         if c is None:return
         try:
             from sol_apply import config_for_module
-            c=config_for_module(c,module)
-            if self.use_ai.isChecked()!=c['use_ai']:
-                self.use_ai.setChecked(c['use_ai']);self.refresh()
+            if module.get('ai_routes'):
+                used={s['result'] for s in ai_sources(c)}|{s['name'] for s in c['signals']}
+                unmapped=[r['name'] for r in module['inputs'] if r['name'].endswith('Result')
+                          and r['name'] not in used and r['type']=='int']
+                if unmapped:
+                    raise ScriptError('尚未配置独立信号 '+ '、'.join(unmapped)+'，请先点击「使用此模块变量」核对分类。')
+            c=config_for_module(c,module,auto_link=True)
+            if c!=self.config:
+                self.load_config(c,self.previous,self.ngtype_source)
             path=self.variables.metadata['path']
             dialog=SolApplyDialog(path,module,c,self,password=self.variables.session_password(path))
             try:
                 if not dialog.exec():return
                 request={'path':path,'module_id':module['id'],'config':c,
+                         'expected_bindings':dialog.plan['bindings'],
                          'output':dialog.output.text(),'password':dialog.password.text(),
                          'applications':dialog.sdk.text(),'previous':self.previous}
             finally:dialog.password.clear();dialog.deleteLater()
@@ -576,9 +774,9 @@ class ScriptPage(QWidget):
         self.test_inputs=QGroupBox('当前测试帧');form=QFormLayout(self.test_inputs)
         form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.runtime_types=QLineEdit();form.addRow('NGtype',self.runtime_types)
-        row=QHBoxLayout();self.ai_result=QComboBox();self.ai_result.addItems(['1 · AI 正常','0 · AI 异常']);row.addWidget(self.ai_result)
-        self.array_state=QComboBox();self.array_state.addItems(['正常标签数组','模拟读取失败','模拟数组缺失','模拟负数量','模拟超容量']);row.addWidget(self.array_state,1);form.addRow('AI 输入',row)
-        self.labels=QPlainTextEdit();self.labels.setObjectName('ScriptLabels');self.labels.setFixedHeight(70);self.labels.setPlaceholderText('每行一个标签，也可用逗号分隔，例如：污点，胶滴，接头');form.addRow('Label_name',self.labels)
+        self.ai_tests=QTabWidget()
+        self.test_channels={}
+        form.addRow(self.ai_tests)
         speedrow=QHBoxLayout();self.speed=QSpinBox();self.speed.setRange(-2147483648,2147483647);self.speed.setValue(100)
         self.save_speed=QSpinBox();self.save_speed.setRange(-2147483648,2147483647);self.save_speed.setValue(80)
         speedrow.addWidget(self.speed);speedrow.addWidget(QLabel('起始存图速度'));speedrow.addWidget(self.save_speed);form.addRow('speed',speedrow)
@@ -597,17 +795,57 @@ class ScriptPage(QWidget):
         self.result_tabs.addTab(self.regression_values,'预设回归结果')
         self.test_scroll=QScrollArea();self.test_scroll.setWidgetResizable(True);self.test_scroll.setWidget(test);self.tabs.addTab(self.test_scroll,'离线测试')
 
+    def sync_ai_tests(self,config):
+        """Keep each test frame attached to its input pair across code refreshes."""
+        channels=ai_sources(config)
+        pairs=[(s['result'],s['labels']) for s in channels]
+        if list(self.test_channels)!=pairs:
+            previous=self.test_channels
+            self.test_channels={}
+            self.ai_tests.clear()
+            for pair in pairs:
+                if pair in previous:
+                    panel,result,state,labels=previous.pop(pair)
+                else:
+                    panel=QWidget()
+                    form=QFormLayout(panel)
+                    row=QHBoxLayout()
+                    result=QComboBox()
+                    result.addItems(['1 · AI 正常','0 · AI 异常'])
+                    state=QComboBox()
+                    state.addItems(['正常标签数组','模拟读取失败','模拟数组缺失','模拟负数量','模拟超容量'])
+                    row.addWidget(result)
+                    row.addWidget(state,1)
+                    form.addRow(pair[0],row)
+                    labels=QPlainTextEdit()
+                    labels.setObjectName('ScriptLabels')
+                    labels.setFixedHeight(66)
+                    labels.setPlaceholderText('每行一个标签，或用逗号分隔')
+                    form.addRow(pair[1],labels)
+                self.ai_tests.addTab(panel,'')
+                self.test_channels[pair]=(panel,result,state,labels)
+            for panel,*_ in previous.values():
+                panel.deleteLater()
+        for i,s in enumerate(channels):
+            active=config['use_ai'] and s['enabled']
+            self.ai_tests.setTabText(i,s['name']+('' if active else ' · 停用'))
+            self.ai_tests.widget(i).setEnabled(active)
+        _,self.ai_result,self.array_state,self.labels=self.test_channels[pairs[0]]
+
     def current_case(self):
-        data={'NGtype':self.runtime_types.text(),'aiResult':1-self.ai_result.currentIndex(),
-              'Label_name':[v.strip() for v in re.split('[,，\r\n]',self.labels.toPlainText()) if v.strip()],
-              'speed':self.speed.value(),'起始存图速度':self.save_speed.value()}
+        data={'NGtype':self.runtime_types.text(),'speed':self.speed.value(),'起始存图速度':self.save_speed.value()}
         for i in range(self.signal_values.rowCount()):data[self.text(self.signal_values,i,0)]=1-self.signal_values.cellWidget(i,1).currentIndex()
-        state=self.array_state.currentIndex()
-        if state==1:data['label_read_status']=1
-        elif state==2:data['Label_name']=None
-        elif state==3:data['label_count']=-1
-        elif state==4:data['label_count']=4097
-        return physical_inputs(self.config or {},data)
+        data=physical_inputs(self.config or {},data)
+        for (result,port),(_,choice,status,editor) in self.test_channels.items():
+            data[result]=1-choice.currentIndex()
+            data[port]=[v.strip() for v in re.split('[,，\r\n]',editor.toPlainText()) if v.strip()]
+            state=status.currentIndex()
+            if state==2:
+                data[port]=None
+            elif state:
+                fault={1:{'label_read_status':1},3:{'label_count':-1},4:{'label_count':4097}}
+                data.setdefault('ai_faults',{})[port]=fault[state]
+        return data
 
     def start_test(self,action):
         if self.is_busy():return
@@ -671,4 +909,6 @@ class ScriptPage(QWidget):
         job=self.worker;self.worker=None;job.deleteLater()
         self.update_stage_markers()
 
-    def is_busy(self):return self.worker is not None or self.variables.is_busy()
+    def is_busy(self):
+        return (self.worker is not None or self.variables.is_busy() or
+                getattr(getattr(self,'assistant',None),'job',None) is not None)

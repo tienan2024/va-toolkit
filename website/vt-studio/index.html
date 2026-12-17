@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090b0e">
+<meta name="color-scheme" content="dark light">
+<meta name="description" content="VA Toolkit · 面向机器视觉工程师的视觉与自动化工具箱。从工位布置、成像计算到缺陷判定。">
+<title>VA Toolkit｜视觉与自动化工具箱</title>
+<link rel="icon" href="./va.png" type="image/png">
+<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./motion.css">
+<link rel="stylesheet" href="./optics.css">
+<script type="module" src="./app.js?v=8.1.0"></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">跳到主要内容</a>
+<header class="mast">
+ <div class="wrap mast-inner">
+  <a class="brand" href="#top" aria-label="VA Toolkit 首页"><img src="./va.png" width="34" height="34" alt=""><span>VA <b>TOOLKIT</b></span></a>
+  <nav aria-label="主要导航"><a href="#lab">工位演示</a><a href="#work">工具实览</a><a href="#samples">样图对比</a></nav>
+  <a class="nav-download" href="#start">获取工具箱</a>
+ </div>
+</header>
+<main id="main">
+ <section class="hero wrap" aria-labelledby="hero-title">
+  <div class="kicker"><i aria-hidden="true"></i> VISION &amp; AUTOMATION TOOLKIT <span>视觉与自动化工具箱</span></div>
+  <div class="hero-type">
+   <h1 id="hero-title">VA <span>TOOLKIT</span><em>.</em></h1>
+   <div class="hero-tag" aria-hidden="true"><span>FIELD SERIES</span><strong>VISION / 01</strong></div>
+  </div>
+  <div class="hero-body">
+   <div><p class="hero-lead">从工位布置，到缺陷判定。</p><p class="hero-desc">搭相机和光源，算清成像，再用样图验证脚本。把现场常用的七种工具，放进同一个工作台。</p></div>
+   <div class="hero-actions"><a class="button acid" href="#lab">体验交互工位</a><button class="text-btn" type="button" data-replay-intro><span class="play" aria-hidden="true"></span>重播开场</button></div>
+  </div>
+ </section>
+
+ <section class="lab wrap" id="lab" aria-labelledby="lab-label">
+  <figure class="lab-figure">
+   <div class="stage" id="rig-stage" data-mode="scan">
+    <img class="model-poster" draggable="false" src="./rig-fallback.svg" width="1200" height="650" alt="带相机、条形光源、铝型材和传送带的机器视觉工位示意图">
+    <canvas id="rig-canvas" aria-label="可拖动旋转的三维机器视觉工位，模式按钮可切换爆炸、视野或扫描" aria-hidden="true"></canvas>
+    <div class="stage-grain" aria-hidden="true"></div><div class="stage-corner tl" aria-hidden="true"></div><div class="stage-corner tr" aria-hidden="true"></div><div class="stage-corner bl" aria-hidden="true"></div><div class="stage-corner br" aria-hidden="true"></div>
+    <div class="stage-top"><span class="stage-mark"><i aria-hidden="true"></i><span id="lab-label">交互式视觉工位</span></span><span class="stage-num">MODEL / CV1</span></div>
+    <div class="stage-status"><b id="stage-mode">SCAN</b><span id="stage-data">缺陷判定演示</span></div>
+    <div class="stage-axis" aria-hidden="true"><svg viewBox="0 0 48 48" width="40" height="40"><path d="M24 24V4 M24 24L44 35 M24 24L4 35" fill="none" stroke="currentColor" stroke-width="1.25"/><circle cx="24" cy="24" r="2" fill="#d7ff53"/></svg></div>
+   </div>
+   <figcaption class="lab-controls"><div class="mode-controls" role="group" aria-label="工位演示模式">
+    <button type="button" data-mode="explode" aria-pressed="false" disabled><span>01</span>搭工位</button>
+    <button type="button" data-mode="measure" aria-pressed="false" disabled><span>02</span>算成像</button>
+    <button type="button" data-mode="scan" aria-pressed="true" disabled><span>03</span>验判定</button>
+   </div><div class="lab-utils"><span id="rig-input">示意模型</span><button class="lab-utility" id="run-tour" type="button" aria-pressed="false" disabled>三幕连播</button><button class="lab-utility" id="reset-view" type="button" disabled>重置视角</button><button class="lab-utility" id="pause-rig" type="button" aria-pressed="false" disabled>暂停动效</button></div></figcaption>
+  </figure>
+  <div class="scene-caption" aria-live="polite"><span class="mono muted" id="scene-kicker">03 / VALIDATE</span><div><h2 id="scene-title">把缺陷找出来，再核对判定。</h2><p id="scene-body">光带扫过料面，标出样例缺陷的位置。现场要分开看算法检出、总判断与最终输出。</p></div><div class="scene-readout"><span id="scene-label">演示数据</span><strong id="scene-value">样例：表面污点</strong></div></div>
+ </section>
+
+ <section class="paper" id="work" aria-labelledby="work-title">
+  <div class="wrap paper-inner">
+   <div class="section-intro" data-reveal><div class="kicker dark"><i aria-hidden="true"></i> THE WORKBENCH</div><div><h2 id="work-title">七种现场工具。<br>一个工作台。</h2><p>从装配到验收，每一步都有能直接拿来用的工具。</p></div></div>
+   <div class="workbench">
+    <div class="tool-list" role="tablist" aria-label="VA Toolkit 功能" aria-orientation="vertical">
+     <button type="button" role="tab" id="tab-station" aria-controls="tool-panel" aria-selected="false" tabindex="-1" disabled data-tool="station"><span>01</span>工位示意图<i aria-hidden="true"></i></button>
+     <button type="button" role="tab" id="tab-camera" aria-controls="tool-panel" aria-selected="true" tabindex="0" disabled data-tool="camera"><span>02</span>相机参数<i aria-hidden="true"></i></button>
+     <button type="button" role="tab" id="tab-image" aria-controls="tool-panel" aria-selected="false" tabindex="-1" disabled data-tool="image"><span>03</span>尺寸与原点<i aria-hidden="true"></i></button>
+     <button type="button" role="tab" id="tab-defect" aria-controls="tool-panel" aria-selected="false" tabindex="-1" disabled data-tool="defect"><span>04</span>缺陷合成<i aria-hidden="true"></i></button>
+     <button type="button" role="tab" id="tab-tablet" aria-controls="tool-panel" aria-selected="false" tabindex="-1" disabled data-tool="tablet"><span>05</span>平板标注<i aria-hidden="true"></i></button>
+     <button type="button" role="tab" id="tab-script" aria-controls="tool-panel" aria-selected="false" tabindex="-1" disabled data-tool="script"><span>06</span>VM 脚本生成与测试<i aria-hidden="true"></i></button>
+     <button type="button" role="tab" id="tab-shipping" aria-controls="tool-panel" aria-selected="false" tabindex="-1" disabled data-tool="shipping"><span>07</span>发货清单<i aria-hidden="true"></i></button>
+    </div>
+    <div id="tool-panel" class="tool-panel" role="tabpanel" aria-labelledby="tab-camera" tabindex="0">
+     <div class="tool-window"><div class="window-top"><span><i aria-hidden="true"></i> VA TOOLKIT / <b id="tool-code">CAMERA</b></span><span class="visual-meta"><span id="visual-kind">界面示例 · 8.0.0</span><a id="tool-original" href="./camera.png" target="_blank" rel="noopener">查看原图</a></span></div><div class="tool-visual" id="tool-visual"><img src="./camera.png" width="1800" height="1125" alt="VA Toolkit 相机参数界面" loading="lazy"></div></div>
+     <div class="tool-description"><div><h3 id="tool-heading">算清视野，再改相机。</h3><p id="tool-body">面阵看视野和 ROI；线扫按材料尺寸和触发参数规划取图。读写设备前可先对比当前参数。</p></div><p class="tool-meta" id="tool-meta">离线计算不需要 MVS<br>连接相机需要本机 MVS</p></div>
+    </div>
+   </div>
+   <div id="optics-widget"></div>
+  </div>
+ </section>
+
+ <section class="samples wrap" id="samples" aria-labelledby="samples-title">
+  <div class="section-intro" data-reveal><div class="kicker"><i aria-hidden="true"></i> SAMPLE STUDIO</div><div><h2 id="samples-title">同一张图，<br>看清缺陷怎么加上去。</h2><p>拖动分界线对比底图与合成图，也可以单看缺陷掩膜。</p></div></div>
+  <div class="sample-box">
+   <div class="sample-screen" id="sample-screen" data-view="compare">
+    <img class="sample-base" src="./demo-ok.jpg" width="960" height="640" alt="人工合成示例的正常底图" loading="lazy" draggable="false">
+    <img class="sample-ng" src="./demo-ng.jpg" width="960" height="640" alt="同一样例的缺陷合成图" loading="lazy" draggable="false">
+    <img class="sample-mask" src="./demo-mask.png" width="960" height="640" alt="该示例的缺陷掩膜" loading="lazy" draggable="false">
+    <div class="sample-split" aria-hidden="true"><span>↔</span></div>
+    <div class="sample-screen-labels" aria-hidden="true"><span id="sample-first">合成图</span><span id="sample-second">底图</span></div>
+   </div>
+   <div class="sample-ctrl"><div class="sample-switch" role="group" aria-label="切换样图"><button type="button" disabled data-sample="compare" aria-pressed="true">滑动对比</button><button type="button" disabled data-sample="mask" aria-pressed="false">查看掩膜</button></div><label class="slider"><span>对比分界</span><input type="range" min="0" max="100" value="70" disabled id="sample-range" aria-label="拖动分界线对比底图和合成图"><output id="sample-value" for="sample-range">70%</output></label></div>
+  </div>
+  <p class="sample-note">演示采用人工样图，不是产线实拍或检测效果承诺。</p>
+ </section>
+
+ <section id="start" class="download-area">
+  <div class="wrap download-inner" data-reveal>
+   <div class="kicker dark"><i aria-hidden="true"></i> READY FOR THE FIELD</div>
+   <div><h2>打开工作台。</h2><p class="version">8.1.0 便携版 · 解压后运行</p><p>Windows x64，保留解压后的完整文件夹。</p><p class="req">相机读写需要本机 MVS；向 SOL 应用脚本需要 VisionMaster SDK；原生装配和工程图导出需要 SolidWorks。</p></div>
+   <div class="download-actions"><a class="button solid" data-official-download href="https://8.136.193.85:8443/updates/vt-studio-toolbox/8.1.0/VAToolkit-8.1.0-windows-x64.zip">下载 VA Toolkit</a><a class="source-link" href="https://github.com/tienan2024/vt-studio-toolbox">查看源码</a></div>
+  </div>
+ </section>
+</main>
+<footer class="foot"><div class="wrap"><a class="brand" href="#top" aria-label="回到页面顶部"><img src="./va.png" width="28" height="28" alt=""><span>VA <b>TOOLKIT</b></span></a><p>视觉与自动化工具箱</p><div class="foot-links"><a href="https://8.136.193.85:8443/updates/vt-studio-toolbox/8.1.0/VAToolkit-8.1.0-windows-x64.zip">下载便携版</a><a href="#top">返回顶部</a></div></div></footer>
+</body>
+</html>

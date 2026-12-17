@@ -22,10 +22,10 @@ from station_diagram import (
 )
 from station_mates import (check_mates, mate_ports, move_assembly, nearest_mate, ports_for, slider_bounds,
                            slider_values, wrap)
-from station_marks import draw_callouts, measurement_marks, surface_hit_label
+from station_marks import draw_callouts, measurement_marks, optical_target, surface_hit_label
 from station_focus import (FOCUS_TOLERANCE_MM, hit_error, pick_uv, plane_visibility,
                            reference_surface, surface_uv, target_world)
-from station_focus_lock import edit_locked_optics, lock_focus, maintain_focus, verify_focus
+from station_focus_lock import edit_at_focus, edit_locked_optics, lock_focus, maintain_focus, verify_focus
 from station_render import COLORS, VIEW_DEPTH, compose_parts, part_raster
 from station_export import StationExportError, export_station, inspect_native_part
 from station_optics import adjust_optics
@@ -99,6 +99,7 @@ class StationScene(QGraphicsScene):
         self.frame_key = None
         self.frame = None
         self.dragging_part = False
+        self.edit_regions = {}
 
     def datum(self):
         return reference_surface((item.part for item in self.parts.values()), self.focus_target)
@@ -218,6 +219,7 @@ class StationScene(QGraphicsScene):
 
     def draw_aiming(self, painter):
         surface = self.datum()
+        highlighted = optical_target(self)
         for ident, item in self.parts.items():
             part = item.part
             result = aiming(part, surface)
@@ -226,7 +228,7 @@ class StationScene(QGraphicsScene):
             target, _ = result
             if max(map(abs,target)) > MAX_COORD*2:
                 continue
-            if ident == self.selected and self.dimensions and not self.measuring:
+            if part == highlighted and self.dimensions and not self.measuring:
                 continue  # The selected dimension already draws this axis and its endpoints.
             origin, end = (plane_point(point,self.view) for point in ((part.x,part.y,part.z),target))
             strong = ident == self.selected and not self.exporting
@@ -292,6 +294,23 @@ class PaletteButton(QToolButton):
         drag.exec(Qt.DropAction.CopyAction)
 
 
+class OpticalInput(QLineEdit):
+    """One temporary editor over the clicked label. Never bake it into exported images."""
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if self.isVisible():
+            self.hide()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.setModified(False)
+            self.clearFocus()
+            self.hide()
+            return
+        super().keyPressEvent(event)
+
+
 class DiagramCanvas(QGraphicsView):
     moved = Signal(str, object, object)
     put_down = Signal(str)
@@ -302,6 +321,7 @@ class DiagramCanvas(QGraphicsView):
     dropped = Signal(str, object)
     remove_requested = Signal()
     zoom_changed = Signal()
+    optical_input = Signal(str, str, str)
 
     def __init__(self, scene):
         super().__init__(scene)
@@ -328,6 +348,47 @@ class DiagramCanvas(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.input = OpticalInput(self.viewport())
+        self.input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.input.setStyleSheet('QLineEdit { background: white; color: #713c10; border: 2px solid #c56519;'
+                                 ' border-radius: 6px; padding: 0 3px; font-size: 13px; min-height: 0; }')
+        self.input.setMaxLength(16)
+        self.input.hide()
+        self.input.editingFinished.connect(self.commit_dimension)
+        self.editing = None
+
+    def dimension_at(self, pos):
+        scene = self.scene()
+        if not scene.dimensions or scene.measuring or scene.picking_focus or self.dragged:
+            return None
+        for key, (ident, rect) in scene.edit_regions.items():
+            if rect.contains(pos):
+                optic = optical_target(scene)
+                if optic and optic.id == ident:
+                    return optic, key, rect
+        return None
+
+    def begin_dimension(self, part, key, rect):
+        surface = self.scene().datum()
+        hit = aiming(part, surface)
+        if not hit:
+            return
+        value = 90 - optical_angle(part, surface) if key == 'degrees' else hit[1]
+        self.editing = part.id, key
+        self.input.setAccessibleName('对料面角度 / °' if key == 'degrees' else '沿光轴距离 / mm')
+        self.input.setText(f'{value:.2f}')
+        self.input.setGeometry(rect.toAlignedRect())
+        self.input.show()
+        self.input.setFocus()
+        self.input.selectAll()
+
+    def commit_dimension(self):
+        editing, self.editing = self.editing, None
+        changed = self.input.isModified()
+        text = self.input.text()
+        self.input.hide()
+        if editing and changed:
+            self.optical_input.emit(*editing, text)
 
     def fit(self):
         self.fit_geometry(include_reference=True)
@@ -341,11 +402,15 @@ class DiagramCanvas(QGraphicsView):
         self.zoom_changed.emit()
 
     def resizeEvent(self, event):
+        if self.editing:
+            self.commit_dimension()
         super().resizeEvent(event)
         if self.fit_reference is not None:
             self.fit_geometry(self.fit_reference)
 
     def zoom(self, factor):
+        if self.editing:
+            self.commit_dimension()
         self.fit_reference = None
         scale = self.transform().m11()
         desired = max(.025, min(8., scale*factor))
@@ -365,6 +430,14 @@ class DiagramCanvas(QGraphicsView):
         return math.hypot(mark.x()-pos.x(), mark.y()-pos.y()) <= 9
 
     def mousePressEvent(self, event):
+        if self.editing:
+            self.commit_dimension()
+        if event.button() == Qt.MouseButton.LeftButton:
+            dimension = self.dimension_at(event.position())
+            if dimension:
+                self.begin_dimension(*dimension)
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.RightButton:
             self.pan_position = event.position()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -422,7 +495,9 @@ class DiagramCanvas(QGraphicsView):
                 self.drag_timer.start()
         else:
             if not (self.scene().measuring or self.scene().picking_focus):
-                if self.over_focus(event.position()):
+                if self.dimension_at(event.position()):
+                    self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+                elif self.over_focus(event.position()):
                     self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
                 else:
                     self.viewport().unsetCursor()
@@ -487,15 +562,19 @@ class StationExportWorker(QThread):
     progress = Signal(str)
     outcome = Signal(str, str)
 
-    def __init__(self, parent, destination, diagram, bindings):
+    def __init__(self, parent, destination, diagram, bindings, *, template_scale, pdf, focus_table=True):
         super().__init__(parent)
         self.destination = destination
         self.diagram = diagram
         self.bindings = bindings
+        self.template_scale = template_scale
+        self.focus_table = focus_table
+        self.pdf = pdf
 
     def run(self):
         try:
-            result = export_station(self.destination, self.diagram, self.progress.emit, self.bindings)
+            result = export_station(self.destination, self.diagram, self.progress.emit, self.bindings,
+                                    template_scale=self.template_scale, pdf=self.pdf, focus_table=self.focus_table)
         except (OSError, StationExportError) as error:
             self.outcome.emit('', str(error))
         except Exception as error:
@@ -561,6 +640,7 @@ class StationDiagramPage(QWidget):
         self.canvas.measure_click.connect(self.pick_measurement)
         self.canvas.cancel_measure.connect(lambda: self.measure_button.setChecked(False))
         self.canvas.focus_position.connect(self.pick_focus_position)
+        self.canvas.optical_input.connect(self.edit_canvas_optics)
         self.canvas.cancel_focus_pick.connect(lambda: self.focus_pick_action.setChecked(False))
         self.canvas.dropped.connect(self.add_part)
         self.canvas.remove_requested.connect(self.remove_part)
@@ -601,7 +681,16 @@ class StationDiagramPage(QWidget):
         self.export_button.setObjectName('Primary')
         export_menu = QMenu(self.export_button)
         self.engineering_action = export_menu.addAction('按当前工位出图…', self.export_engineering)
+        options = export_menu.addMenu('工程图选项')
+        self.focus_table_action = options.addAction('光路角度和距离集中制表')
+        self.focus_table_action.setCheckable(True)
+        self.focus_table_action.setChecked(True)
+        self.template_scale_action = options.addAction('沿用样图比例（1:20 起）')
+        self.template_scale_action.setCheckable(True)
+        self.pdf_action = options.addAction('同时导出矢量 PDF')
+        self.pdf_action.setCheckable(True)
         export_menu.addSeparator()
+        export_menu.addAction('导出底座孔位与空间图 PNG…', self.export_mount_layout)
         export_menu.addAction('导出当前画布 PNG…', self.export_file)
         export_menu.aboutToShow.connect(lambda: self.engineering_action.setEnabled(bool(self.scene.parts)))
         self.export_button.setMenu(export_menu)
@@ -1008,6 +1097,9 @@ class StationDiagramPage(QWidget):
         return next(iter(self.scene.selectedItems()),None)
 
     def selection_changed(self):
+        self.scene.edit_regions.clear()
+        self.canvas.editing = None
+        self.canvas.input.hide()
         item = self.active_item()
         self.scene.selected = item.part.id if item else None
         self.scene.invalidate()
@@ -1024,7 +1116,7 @@ class StationDiagramPage(QWidget):
                 self.parts.setCurrentRow(-1)
         self.inspector_scroll.setVisible(bool(item))
         self.inspector_note.setVisible(not item)
-        self.update_focus_panel()
+        self.update_canvas_hint()
 
     def select_from_list(self,current,previous):
         if current:
@@ -1105,6 +1197,27 @@ class StationDiagramPage(QWidget):
             self.aim_info.setText('朝向线未与参考料面相交')
         self.aim_info.setVisible(optical)
 
+    def edit_canvas_optics(self, ident, key, text):
+        optic = optical_target(self.scene)
+        if not optic or optic.id != ident:
+            return
+        try:
+            value = float(text.strip().replace('。', '.'))
+        except ValueError:
+            self.notify('请输入角度或距离的数值。', True)
+            return
+        before = self.diagram()
+        try:
+            updated = edit_at_focus(before, ident, self.models, key, value)
+        except DiagramError as error:
+            self.notify(str(error), True)
+            return
+        self.focus_undo = before, updated
+        self.refresh_poses(updated)
+        if self.canvas.fit_reference is not None:
+            self.canvas.fit_geometry(self.canvas.fit_reference)
+        self.notify(f'「{optic.name}」已对准共同焦点，角度和距离可继续在图中修改。')
+
     def edit_optics(self, key, value):
         item = self.active_item()
         if not item or item.part.kind not in OPTICAL:
@@ -1159,13 +1272,13 @@ class StationDiagramPage(QWidget):
         frame_name = surface.name if surface else 'Z=0 基准面'
         self.target_button.setToolTip(f'{frame_name} · X {u:.2f} / Y {v:.2f} mm\n拖动画布靶心可移动目标。')
         active = self.active_item()
-        optical = bool(active and active.part.kind in OPTICAL)
-        self.focus_one.setEnabled(optical)
-        locked_selection = optical and active.part.id in self.focus_locked
+        optical = optical_target(scene)
+        self.focus_one.setEnabled(optical is not None)
+        locked_selection = optical and optical.id in self.focus_locked
         self.focus_one.setText('解锁所选' if locked_selection else '对准所选')
         self.focus_unlock_action.setEnabled(bool(self.focus_locked))
         self.focus_all.setEnabled(len(self.focus_locked) < len(optics))
-        self.target_hit_action.setEnabled(optical and aiming(active.part, surface) is not None)
+        self.target_hit_action.setEnabled(optical is not None and aiming(optical, surface) is not None)
         self.target_center_action.setText('选中产品中心' if active and active.part.kind == 'material' else
                                          '产品中心' if surface or any(i.part.kind == 'material' for i in scene.parts.values())
                                          else '基准原点')
@@ -1204,8 +1317,8 @@ class StationDiagramPage(QWidget):
 
     def use_selected_hit(self):
         self.focus_pick_action.setChecked(False)
-        item, surface = self.active_item(), self.scene.datum()
-        hit = aiming(item.part, surface) if item else None
+        optic, surface = optical_target(self.scene), self.scene.datum()
+        hit = aiming(optic, surface) if optic else None
         if hit:
             self.set_focus_uv(*surface_uv(hit[0], surface), surface)
 
@@ -1269,16 +1382,16 @@ class StationDiagramPage(QWidget):
         self.set_focus_uv(*uv, surface)
 
     def align_focus(self, all_optics):
-        item = self.active_item()
-        if not all_optics and not (item and item.part.kind in OPTICAL):
+        optic = optical_target(self.scene)
+        if not all_optics and not optic:
             return
-        if not all_optics and item.part.id in self.focus_locked:
-            self.unlock_focus(item.part.id)
+        if not all_optics and optic.id in self.focus_locked:
+            self.unlock_focus(optic.id)
             return
         self.focus_pick_action.setChecked(False)
         before = self.diagram()
         try:
-            updated = lock_focus(before, self.models, None if all_optics else item.part.id)
+            updated = lock_focus(before, self.models, None if all_optics else optic.id)
         except DiagramError as error:
             self.notify(str(error) + (' 本次整组保持原位。' if all_optics else ''), True)
             return
@@ -1505,7 +1618,10 @@ class StationDiagramPage(QWidget):
                 self.canvas_hint.setToolTip(f'{pair[0].owner} · {pair[0].label}' if pair else '')
             return
         self.canvas_hint.setToolTip('')
-        self.canvas_hint.setText(axis+'   ·   右键平移 / 滚轮缩放')
+        if self.scene.dimensions and optical_target(self.scene):
+            self.canvas_hint.setText('点图中数值按共同焦点调整 · 回车确认 / Esc 取消')
+        else:
+            self.canvas_hint.setText(axis+'   ·   右键平移 / 滚轮缩放')
 
     def set_zoom_label(self):
         self.zoom_label.setText(f'{self.canvas.transform().m11():.2f}×')
@@ -1786,6 +1902,26 @@ class StationDiagramPage(QWidget):
             for x, label in zip(columns,values):
                 painter.drawText(QPointF(x,y+22),label)
 
+    def export_mount_layout(self):
+        from station_installation import installation_plan
+        from station_preview import save_mount_sheet
+        plan = installation_plan(self.diagram(), self.models)
+        if not plan.mounts:
+            self.notify('需要与 X/Z 墙面平行的 CV1 贴墙支架或短导轨底座，其他底座缺少槽孔尺寸。', True)
+            return
+        path, _ = QFileDialog.getSaveFileName(self, '导出底座孔位与空间图', '底座孔位图.png', 'PNG 图像 (*.png)')
+        if not path:
+            return
+        target = Path(path) if path.lower().endswith('.png') else Path(path+'.png')
+        try:
+            save_mount_sheet(plan, target)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.notify(str(error), True)
+            return
+        conflicts = [m.label for m in plan.mounts if m.conflicts]
+        warning = ' · 疑似干涉 ' + '、'.join(conflicts) if conflicts else ''
+        self.notify(f'已导出 {target.name}{warning}', bool(conflicts))
+
     def export_file(self):
         path,_ = QFileDialog.getSaveFileName(self,'导出当前视图','工位示意图.png','PNG 图像 (*.png)')
         if path:
@@ -1811,7 +1947,10 @@ class StationDiagramPage(QWidget):
         destination = QFileDialog.getExistingDirectory(self, '选择安装工程图的输出目录')
         if not destination:
             return
-        worker = StationExportWorker(self, destination, diagram, dict(self.import_bindings))
+        worker = StationExportWorker(self, destination, diagram, dict(self.import_bindings),
+                                     focus_table=self.focus_table_action.isChecked(),
+                                     template_scale=self.template_scale_action.isChecked(),
+                                     pdf=self.pdf_action.isChecked())
         self.export_worker = worker
         self.export_button.setEnabled(False)
         self.notify('正在准备安装工程图…')
@@ -1825,7 +1964,10 @@ class StationDiagramPage(QWidget):
         if error:
             self.notify(error, True)
         else:
-            self.notify(f'已导出 SolidWorks 装配、工程图、DWG 和模型预览 · {folder}')
+            extra = '、PDF' if self.export_worker.pdf else ''
+            if any(Path(folder).glob('*_底座孔位图.png')):
+                extra += '、底座孔位图'
+            self.notify(f'已导出装配、工程图、DWG{extra}、标注轴测图和正视图 · {folder}')
 
     def _engineering_finished(self):
         self.export_worker = None

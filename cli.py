@@ -16,7 +16,7 @@ if __name__ == '__main__' and not getattr(sys, 'frozen', False):
     if source_dir not in sys.path:
         sys.path.insert(0, source_dir)
 
-from engine import (VERSION, Settings, SynthesisError, extract_asset, asset_dict,
+from engine import (VERSION, PRODUCT_NAME, Settings, SynthesisError, extract_asset, asset_dict,
     asset_from_dict, load_image, load_recipe, generate_batch, open_image_header, MAX_RECIPE_BYTES, MAX_TOTAL_SAMPLES)
 from legacy_bridge import ConversionSettings, convert_batch, engine_path, ENGINE_SHA256
 from pool import (PoolEntry, POOL_SCHEMA, MATCH_POLICY, load_pool_recipe, generate_pool_batch)
@@ -35,13 +35,22 @@ class Parser(argparse.ArgumentParser):
 
 
 def parser():
-    p = Parser(prog='VTStudioCLI',description='VT Studio 图像工具箱：无界面批处理，默认输出 UTF-8 JSON。')
+    p = Parser(prog='VAToolkitCLI',description=f'{PRODUCT_NAME} 视觉与自动化工具箱：无界面批处理，默认输出 UTF-8 JSON。')
     p.add_argument('--version',action='version',version=VERSION)
     p.add_argument('--json-out',help='额外保存最终 JSON；文件必须不存在。全局参数放在子命令前。')
     p.add_argument('--progress',action='store_true',help='将 JSON 行进度写入 stderr；stdout 仍只有最终结果。')
     sub = p.add_subparsers(dest='command',required=True,parser_class=Parser)
     sub.add_parser('info',help='工具能力与版本')
     sub.add_parser('schema',help='机器可读的命令契约、参数单位和退出码')
+    sub.add_parser('install-skill',help='为当前用户安装或更新 va-toolkit 技能')
+    assistant=sub.add_parser('script-assist',help='预览规则修改并离线编译验证，不写 SOL')
+    assistant.add_argument('--config',required=True,help='当前产品配置 JSON')
+    source=assistant.add_mutually_exclusive_group(required=True)
+    source.add_argument('--plan',help='结构化规则操作 JSON，无需连接模型')
+    source.add_argument('--prompt-stdin',action='store_true',help='显式调用本机 Codex，需求从 UTF-8 stdin 读取')
+    output=assistant.add_mutually_exclusive_group()
+    output.add_argument('--output',help='另存新的产品规则 JSON')
+    output.add_argument('--review',help='生成可由工具箱助手导入的修改单')
     template=sub.add_parser('script-template',help='返回默认产品脚本配置JSON')
     template.add_argument('--output',help='另存可直接用于--config的产品JSON；文件必须不存在')
     script_gen=sub.add_parser('script-code',help='生成可复制的VM脚本或保存单个.cs文件')
@@ -115,6 +124,7 @@ def parser():
     syn.add_argument('--seed',type=int)
     syn.add_argument('--mode',choices=['darken','texture'])
     syn.add_argument('--class-name')
+    syn.add_argument('--output-suffix', help='图片与标注共用的文件名后缀，默认 _制作缺陷')
     syn_roi=syn.add_mutually_exclusive_group()
     syn_roi.add_argument('--roi-normalized',help='允许区域 left,top,right,bottom；范围 0～1')
     syn_roi.add_argument('--roi-regions',help='多个允许框，分号分隔；替换各素材原有范围')
@@ -186,8 +196,13 @@ def command_schema():
                        '3':'partial conversion (skipped/failed files)','130':'cancelled'},
         'commands': {
             'info': {}, 'schema': {}, 'inspect': {'image':'path'},
+            'install-skill': {'scope':'current user, va-toolkit only'},
+            'script-assist': {'--config':'required product JSON','--plan':'offline steps JSON, exclusive with --prompt-stdin',
+                              '--prompt-stdin':'explicit local Codex call, UTF-8 input',
+                              '--review':'new va-script-review/1 file, exclusive with --output',
+                              '--output':'new product JSON after compiled tests'},
             'script-template': {'--output':'optional new raw product JSON file, usable with --config'},
-            'script-code': {'--config':'vt-script-product/1 JSON (optional)','--output':'optional new .cs file','--preserve-from':'existing UserScript.cs regions (optional)'},
+            'script-code': {'--config':'vt-script-product/1 or /2 JSON (optional)','--output':'optional new .cs file','--preserve-from':'existing UserScript.cs regions (optional)'},
             'script-apply': {'--sol':'source SOL','--module-id':'explicit script ID','--output':'new SOL path; no overwrite',
                              '--vm-apps':'installed VM Applications (optional)','--password-stdin':'read credential from stdin; never argv'},
             'camera-template':{'--output':'optional new raw vt-camera-config/2 JSON'},
@@ -197,7 +212,7 @@ def command_schema():
             'camera-compare':{'--device':'UID','--config':'camera config','--output':'new comparison JSON','--sdk-dir':'optional MVS path'},
             'camera-write':{'--comparison':'raw vt-camera-comparison/1 JSON; rechecked before writing','--sdk-dir':'optional MVS path',
                             '--no-user-set-backup':'skip the default UserSet1 backup (made before writing; a failed backup writes nothing)'},
-            'script-test': {'--config':'vt-script-product/1 JSON (optional)','--cases':'JSON input array, exclusive with --regression','--regression':'built-in product regression','--preserve-from':'existing UserScript.cs regions (optional)','runtime':'Windows .NET Framework C# compiler; executes actual C# with offline API double'},
+            'script-test': {'--config':'vt-script-product/1 or /2 JSON (optional)','--cases':'JSON input array, exclusive with --regression','--regression':'built-in product regression','--preserve-from':'existing UserScript.cs regions (optional)','runtime':'Windows .NET Framework C# compiler; executes actual C# with offline API double'},
             'convert': {'--input':'BMP/PNG folder','--output':'independent output root',
                         '--width':'integer 1..200000 px','--height':'integer 1..200000 px',
                         '--fill':['black','white'],'--recursive':'default true; --no-recursive disables',
@@ -208,6 +223,7 @@ def command_schema():
                               '--polygon':'x,y;x,y;...; mutually exclusive with rect',
                               '--roi-normalized':'optional per-NG generation bounds 0..1; default full image'},
             'synthesize': {'--recipe':'GUI single/pool recipe OR --asset OR --assets',
+                           '--output-suffix':'shared suffix for generated images and annotations',
                            '--assets':'one or more asset JSONs; seeded same-product pool matching',
                            '--ok':'one or more explicitly OK files; overrides recipe paths',
                            '--input-folder':'top-level OK images; mutually exclusive with --ok',
@@ -271,6 +287,9 @@ def execute(args, cancel):
         if not isinstance(data,dict) or data.get('schema')!='vt-camera-comparison/1':raise SynthesisError('需要camera-compare生成的原始对比文件。')
         return write_camera(data,args.sdk_dir,lambda text:progress({'type':'progress','message':text}),
                             backup=not args.no_user_set_backup),0
+    if args.command=='install-skill':
+        from assistant_skill import install_skill
+        return {'path':str(install_skill())},0
     if args.command.startswith('script-'):
         from script_generator import default_config,save_script,generate_sources,variable_rows,run_cases,run_regression
         def read_small(path):
@@ -282,6 +301,32 @@ def execute(args, cancel):
             if args.output:save_new_json(args.output,config)
             return config,0
         config=json.loads(read_small(args.config)) if args.config else default_config()
+        if args.command=='script-assist':
+            from script_assistant import prepare
+            def report(phase,message):
+                progress({'type':'script-assist','phase':phase,'message':message})
+            request=None
+            if args.prompt_stdin:
+                if sys.stdin is None:
+                    raise SynthesisError('请从标准输入提供修改要求。')
+                if hasattr(sys.stdin,'reconfigure'):
+                    sys.stdin.reconfigure(encoding='utf-8-sig')
+                request=sys.stdin.read(2003)
+                if len(request)>2002:
+                    raise SynthesisError('请用不超过 2000 字说明希望修改的规则。')
+                request=request.rstrip('\r\n')
+            steps=json.loads(read_small(args.plan)) if args.plan else None
+            try:
+                result=prepare(config,request=request,plan=steps,cancel=cancel,progress=report)
+            except ValueError:
+                if cancel.is_set():
+                    return {'cancelled':True},130
+                raise
+            if cancel.is_set():
+                return {'cancelled':True},130
+            if args.output or args.review:
+                result['path']=save_new_json(args.output or args.review,result['config' if args.output else 'review'])
+            return result,0
         previous=read_small(args.preserve_from) if args.preserve_from else None
         if args.command=='script-code':
             result={'filename':'UserScript.cs','code':generate_sources(config,previous)['UserScript.cs'],'variables':variable_rows(config)}
@@ -301,12 +346,14 @@ def execute(args, cancel):
         return command_schema(),0
     if args.command == 'info':
         path = engine_path()
-        return {'tool':'VT STUDIO 图像工具箱','version':VERSION,'cli_schema':CLI_SCHEMA,
+        return {'tool':PRODUCT_NAME,'version':VERSION,'cli_schema':CLI_SCHEMA,
                 'headless':True,'gpu_required':False,'network_required':False,
                 'cloud_service_required':False,'camera_local_network_required_for_gige':True,
                 'defect_input_modes':['L','RGB'],
                 'multi_ng_pool':True,'matching_policy':MATCH_POLICY,
                 'script_generator':True,'script_test_runtime':'compiled C# offline double',
+                'script_assistant':{'review_schema':'va-script-review/1','offline_plan':True,
+                                    'natural_language':'optional local Codex, model service required'},
                 'camera_parameters':True,'camera_device_transports':['GigE','USB3'],'camera_sdk':'installed MVS; no vendor DLL redistribution',
                 'legacy_engine_sha256':ENGINE_SHA256,'legacy_engine':str(path),
                 'commands':list(command_schema()['commands'])},0
@@ -382,7 +429,7 @@ def execute(args, cancel):
             paths = [str(p) for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.lower() in ('.bmp','.png','.tif','.tiff')]
         if not paths:
             raise SynthesisError('请提供 --ok、--input-folder，或在配方中保存有效底图路径。')
-        for field in ['mode','class_name','seed','scale_min','scale_max','strength_min','strength_max',
+        for field in ['mode','class_name','output_suffix','seed','scale_min','scale_max','strength_min','strength_max',
                       'rotation','feather','reference_gray']:
             value = getattr(args,field)
             if value is not None:
@@ -431,7 +478,7 @@ def main(argv=None):
         args = parser().parse_args(argv)
         event('cli','command_started',command=args.command)
         if sys.stdout is None and not args.json_out:
-            return 2  # GUI entry requires --json-out; use VTStudioCLI.exe for stdout.
+            return 2  # GUI entry requires --json-out; use VAToolkitCLI.exe for stdout.
         if args.json_out and Path(args.json_out).exists():
             raise SynthesisError('JSON 报告文件已存在，请指定新文件名。')
         signal.signal(signal.SIGINT,lambda *_:cancelled.set())
@@ -440,7 +487,9 @@ def main(argv=None):
     except SystemExit as exc:
         return int(exc.code or 0)
     except Exception as exc:
-        event('cli','command_failed',command=getattr(args,'command',None),error=str(exc),
+        # A rejected proposal can include user labels or an echoed request.
+        diagnostic = type(exc).__name__ if getattr(args,'command',None)=='script-assist' else str(exc)
+        event('cli','command_failed',command=getattr(args,'command',None),error=diagnostic,
               error_event=True,capture=bool(getattr(exc,'report',None)))
         code = 2 if isinstance(exc,CLIUsageError) else 1
         envelope = {'schema':CLI_SCHEMA,'ok':False,'command':getattr(args,'command',None),

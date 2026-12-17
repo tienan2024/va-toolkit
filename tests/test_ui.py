@@ -59,7 +59,7 @@ class DesktopWorkflowTest(unittest.TestCase):
 
     def test_complete_desktop_workflow(self):
         w=MainWindow()
-        w.findChild(QLabel,'Title').setText('VT 缺陷合成工具 · 测试数据')
+        w.findChild(QLabel,'Title').setText('VA Toolkit · 缺陷合成 · 测试数据')
         w.show()
         QTest.qWait(100)
         w.add_ok([str(self.ok_path)])

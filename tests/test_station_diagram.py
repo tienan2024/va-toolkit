@@ -1,5 +1,6 @@
 import gzip
 import json
+import math
 import tempfile
 import unittest
 from dataclasses import replace
@@ -13,12 +14,47 @@ from PySide6.QtWidgets import QApplication
 from station_cad import bundled_library, check_models, load_library
 from station_diagram import (Diagram, DiagramError, aiming, load_diagram, make_part, optical_angle,
                              project, sample_diagram, save_diagram, unproject)
-from station_diagram_ui import StationDiagramPage
+from station_diagram_ui import StationDiagramPage, optical_target
+from station_drawing_geometry import focus_rows, front_window, installation_marks, sheet_scale
 from station_focus_lock import verify_focus
 from station_mates import check_mates, mate_ports, move_assembly, nearest_mate, slider_values
 
 
 class StationGeometryTests(unittest.TestCase):
+    def test_focus_frame_and_sheet_scale(self):
+        diagram = sample_diagram()
+        box = (-.25, -.1, -.2, .1, .3, .1)
+        front = front_window(diagram, [box], False)
+        back = front_window(diagram, [box], True)
+        self.assertAlmostEqual(front[0], -front[3])
+        self.assertLess(front[0], box[0])
+        self.assertEqual(back[0], front[3])
+        self.assertEqual(front_window(diagram, [None], False), ())
+        self.assertEqual(sheet_scale(.0584, .0584), 10)
+        self.assertEqual(sheet_scale(.0584, .0584, True), 20)
+        self.assertGreater(sheet_scale(.3, .26), 20)
+
+    def test_out_of_plane_optical_dimensions_are_true_lengths(self):
+        light = make_part('bar', origin=(5, 60, 100), yaw=90, tilt=45)
+        diagram = Diagram('斜光', (light,))
+        row, = focus_rows(diagram)
+        self.assertAlmostEqual(row.distance, math.sqrt(2)*100)
+        self.assertAlmostEqual(row.angle, 45)
+        linear, angles, notes = installation_marks(diagram, {})
+        self.assertFalse(linear or angles)
+        self.assertIn('141.4 mm', notes[0][0])
+
+    def test_original_cv1_retains_mounting_dimensions(self):
+        lib = bundled_library()
+        if not lib:
+            self.skipTest('CV1 模型库未安装')
+        self.assertFalse(focus_rows(lib.sample))
+        marks, angles, notes = installation_marks(lib.sample, lib.models)
+        sizes = [round(math.dist(m.first, m.second), 1) for m in marks if m.axis == 'aligned']
+        self.assertEqual(sizes, [120., 120.])
+        self.assertEqual((len(marks), len(angles)), (8, 2))
+        self.assertEqual({n[2] for n in notes}, {'cable', 'hole'})
+
     def test_view_drag_preserves_hidden_coordinate_and_axis_hits_plane(self):
         part = make_part('camera', origin=(4, 12, 100), tilt=45, yaw=90)
         target, distance = aiming(part)
@@ -72,6 +108,57 @@ class StationGeometryTests(unittest.TestCase):
 
 
 class StationEditorTests(unittest.TestCase):
+    def test_inline_edit_from_lower_bracket_locks_ray_and_preserves_mates(self):
+        if not bundled_library():
+            self.skipTest('CV1 模型库未安装')
+        app = QApplication.instance() or QApplication([])
+        page = StationDiagramPage()
+        page.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        page.resize(1450, 805)
+        page.show()
+
+        def edit(key, text, submit=Qt.Key.Key_Return):
+            page.canvas.viewport().repaint()
+            pos = page.scene.edit_regions[key][1].center().toPoint()
+            QTest.mouseClick(page.canvas.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+            self.assertTrue(page.canvas.input.isVisible())
+            QTest.keyClicks(page.canvas.input, text)
+            QTest.keyClick(page.canvas.input, submit)
+            app.processEvents()
+
+        try:
+            page.views.setCurrentIndex(page.views.findData('side'))
+            page.reference_box.setChecked(False)
+            diagram = page.diagram()
+            light = next(p for p in diagram.parts if p.kind == 'bar' and p.z < 0)
+            parent = {mate.child: mate.parent for mate in diagram.mates}
+            bracket = parent[parent[light.id]]
+            page.parts.setCurrentRow(next(i for i, p in enumerate(diagram.parts) if p.id == bracket))
+            app.processEvents()
+            self.assertEqual(optical_target(page.scene), light)
+            edit('degrees', '40', Qt.Key.Key_Escape)
+            self.assertEqual(page.diagram(), diagram)
+            edit('degrees', '60')
+            after_angle = page.diagram()
+            edit('distance', '135')
+            updated = page.diagram()
+            self.assertEqual(updated.focus_locked, (light.id,))
+            verify_focus(updated)
+            check_mates(updated, page.models)
+            row, = focus_rows(updated)
+            self.assertAlmostEqual(row.angle, 60, places=4)
+            self.assertAlmostEqual(row.distance, 135, places=4)
+            marks, _, _ = installation_marks(updated, page.models)
+            self.assertIn(135., [round(math.dist(m.first, m.second), 1)
+                                 for m in marks if m.axis == 'aligned'])
+            edit('degrees', '100')
+            self.assertEqual(page.diagram(), updated)
+            page.undo_focus_alignment()
+            self.assertEqual(page.diagram(), after_angle)
+        finally:
+            page.close()
+            app.processEvents()
+
     def test_locked_focus_survives_angle_distance_target_and_reload(self):
         if not bundled_library():
             self.skipTest('CV1 模型库未安装')

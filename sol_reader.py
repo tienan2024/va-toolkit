@@ -6,6 +6,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from sol_ai import detect_routes
 
 
 class SolError(ValueError):pass
@@ -44,7 +45,11 @@ def _ports(data):
     for field,category,key in ((b'DynamicInData','Input','inputs'),(b'DynamicOutData','Output','outputs')):
         positions=[m.start() for m in re.finditer(re.escape(field)+b'\0',data)]
         if len(positions)!=1:raise SolError('脚本动态端口字段缺失或重复：'+category)
-        section=data[positions[0]+len(field):]
+        offset=positions[0]
+        # VM 4.4 saves an untouched dynamic port list as a blank native field.
+        if data[offset:offset+264]==field.ljust(264,b'\0'):
+            continue
+        section=data[offset+len(field):]
         start=section.find(b'<ParamRoot>');end=section.find(b'</ParamRoot>',start)
         if start<0 or end<0 or start>4096:raise SolError('脚本端口XML字段位置无效。')
         root=xml_root(section[start:end+len(b'</ParamRoot>')])
@@ -141,8 +146,17 @@ def sol_metadata(path,server,version,records):
         name=ident+'-ShellModule.mdata'
         if name not in records:raise SolError('脚本模块数据缺失：'+ident)
         ports=_ports(records[name]);pid=owners.get(ident)
+        # A fresh script can materialize VM's unused in0/out0 placeholders
+        # on first save. Never hide them if another module uses them.
+        if {'outResult_index','NG_name','NG_imgName','NG_saveImg'} <= {p['name'] for p in ports['outputs']}:
+            links=[re.split(r'\s+\.\s+',n.get('Relation','').strip()) for n in server.findall('.//Subscribe')]
+            for side,key,index in [('inputs','in0',0),('outputs','out0',2)]:
+                if not any(len(r)>=4 and r[index:index+2]==(ident,'%'+key+'%') for r in links):
+                    for row in ports[side]:
+                        if row['name']==key and row['type']=='int':row['placeholder']=True
         scripts.append({'id':ident,'name':meta.get('DisplayName','脚本'+ident),
                         'flow_id':pid or '', 'flow':procedures.get(pid,'未归属流程'),**ports})
+        scripts[-1]['ai_routes']=detect_routes(server,modules,owners,scripts[-1])
     return {'path':str(path.resolve()),'frame_version':version,'scripts':scripts,'read_only':True,
             'classification_variables':list(_classification_variables(records,modules))}
 

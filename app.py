@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
     QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QAbstractSpinBox, QMenu, QLayout)
 
-from engine import (Asset, Settings, SynthesisError, VERSION, MAX_TOTAL_SAMPLES, MAX_ROI_REGIONS, convert_color_copies, extract_asset,
+from engine import (Asset, Settings, SynthesisError, VERSION, PRODUCT_NAME, PRODUCT_TITLE, DEFAULT_OUTPUT_SUFFIX, MAX_OUTPUT_SUFFIX,
+                    MAX_TOTAL_SAMPLES, MAX_ROI_REGIONS, convert_color_copies, extract_asset,
                     generate_batch, load_image, open_image_header, validate_image_header,
                     load_recipe, save_recipe, synthesize, with_retries)
 from pool import (PoolEntry, MAX_POOL_ENTRIES, choose_sample, generate_pool_batch,
@@ -482,7 +483,7 @@ class MainWindow(QMainWindow):
         self._showing_preview = False
         if embedded:
             self.setWindowFlags(Qt.WindowType.Widget)
-        self.setWindowTitle("VT 缺陷合成工具")
+        self.setWindowTitle(f"{PRODUCT_NAME} · 缺陷合成")
         self.resize(1360, 900)
         if not embedded:
             self.setMinimumSize(1060, 720)
@@ -526,13 +527,13 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         if self.embedded:
-            outer.setContentsMargins(12, 6, 12, 8)
+            outer.setContentsMargins(0, 0, 0, 0)
         else:
             outer.setContentsMargins(22, 18, 22, 14)
         outer.setSpacing(12)
         header = QHBoxLayout()
         titles = QVBoxLayout()
-        title = QLabel("VT 缺陷合成工具")
+        title = QLabel(f"{PRODUCT_NAME} · 缺陷合成")
         title.setObjectName("Title")
         titles.addWidget(title)
         sub = QLabel("现场素材迁移 · 原尺寸灰度 / RGB BMP · 合成位置可追溯")
@@ -543,32 +544,41 @@ class MainWindow(QMainWindow):
         else:
             title.hide()
             sub.hide()
-            header.addWidget(QLabel("素材圈选与合成参数"))
         header.addStretch()
         self.save_btn = self.button("保存配方", self.save_current_recipe)
         self.load_btn = self.button("加载配方", self.load_current_recipe)
-        header.addWidget(self.save_btn)
-        header.addWidget(self.load_btn)
         if not self.embedded:
+            header.addWidget(self.load_btn)
+            header.addWidget(self.save_btn)
             header.addWidget(self.button("使用说明", self.help))
-        outer.addLayout(header)
+            outer.addLayout(header)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
         outer.addWidget(splitter, 1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(346)
-        scroll.setMaximumWidth(440)
-        self.controls = QWidget()
-        left = QVBoxLayout(self.controls)
-        left.setContentsMargins(0, 0, 14, 0)
-        left.setSpacing(8)
-        scroll.setWidget(self.controls)
-        splitter.addWidget(scroll)
+        self.controls = QTabWidget()
+        self.controls.setMinimumWidth(350)
+        self.controls.setMaximumWidth(460)
+        splitter.addWidget(self.controls)
 
-        group = QGroupBox("1  导入 OK 底图")
+        def control_page(name):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            content = QWidget()
+            column = QVBoxLayout(content)
+            column.setContentsMargins(10, 10, 10, 10)
+            column.setSpacing(10)
+            scroll.setWidget(content)
+            self.controls.addTab(scroll, name)
+            return column
+
+        left = control_page('图片素材')
+
+        group = QGroupBox("OK 底图")
         g = QVBoxLayout(group)
         row = QHBoxLayout()
-        row.addWidget(self.button("选择图片", self.open_ok))
+        self.add_ok_btn = self.button("添加 OK 图", self.open_ok)
+        row.addWidget(self.add_ok_btn)
         row.addWidget(self.button("选择文件夹", self.open_ok_folder))
         row.addWidget(self.button("移除", self.remove_ok))
         g.addLayout(row)
@@ -583,10 +593,11 @@ class MainWindow(QMainWindow):
         g.addWidget(self.ok_info)
         left.addWidget(group)
 
-        group = QGroupBox("2  NG 素材池 · 逐张圈选")
+        group = QGroupBox("NG 缺陷素材")
         g = QVBoxLayout(group)
         row = QHBoxLayout()
-        row.addWidget(self.button("选择图片",self.open_ng))
+        self.add_ng_btn = self.button("添加 NG 图", self.open_ng)
+        row.addWidget(self.add_ng_btn)
         row.addWidget(self.button("选择文件夹",self.open_ng_folder))
         row.addWidget(self.button("移除",self.ask_remove_ng))
         g.addLayout(row)
@@ -610,7 +621,9 @@ class MainWindow(QMainWindow):
         g.addWidget(self.asset_thumb)
         left.addWidget(group)
 
-        group = QGroupBox("3  缺陷生成范围")
+        left.addStretch()
+        left = control_page('生成范围')
+        group = QGroupBox("当前 NG 的允许区域")
         g = QVBoxLayout(group)
         self.ng_roi_btn = self.button("在 NG 上框生成范围", self.begin_ng_roi)
         g.addWidget(self.ng_roi_btn)
@@ -641,7 +654,9 @@ class MainWindow(QMainWindow):
         g.addWidget(legend)
         left.addWidget(group)
 
-        group = QGroupBox("4  调整合成参数")
+        left.addStretch()
+        left = control_page('合成参数')
+        group = QGroupBox("缺陷外观")
         form = QFormLayout(group)
         form.setVerticalSpacing(9)
         self.method = QComboBox()
@@ -706,7 +721,7 @@ class MainWindow(QMainWindow):
         self.workspace_area.setFrameShape(QFrame.Shape.NoFrame)
         self.workspace_area.setWidgetResizable(True)
         self.workspace_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.workspace_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.workspace_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.workspace_area.setWidget(right_widget)
         right = QVBoxLayout(right_widget)
         right.setContentsMargins(0, 0, 0, 0)
@@ -737,8 +752,8 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self.canvas_page_changed)
 
         preview_row = QHBoxLayout()
-        self.preview_btn = self.button("生成预览", self.preview)
-        self.next_btn = self.button("换一张预览", lambda: self.preview(True))
+        self.preview_btn = self.button("生成预览", self.preview, primary=True)
+        self.next_btn = self.button("换一张", lambda: self.preview(True))
         self.overlay_check = QCheckBox("显示修改区域",self)
         self.overlay_check.toggled.connect(self.refresh_overlay)
         self.overlay_check.toggled.connect(lambda checked:self.preview_mode_picker.setCurrentIndex(1 if checked else 0))
@@ -747,12 +762,18 @@ class MainWindow(QMainWindow):
         preview_row.addWidget(self.next_btn)
         preview_row.addStretch()
         self.preview_info = QLabel("尚未生成预览")
+        self.preview_info.setMinimumWidth(0)
+        self.preview_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.preview_info.setObjectName("Subtle")
-        preview_row.addWidget(self.preview_info)
+        preview_row.addWidget(self.preview_info, 4)
+        if self.embedded:
+            preview_row.addWidget(self.load_btn)
+            preview_row.addWidget(self.save_btn)
         workspace_layout.addLayout(preview_row)
         workspace_layout.addWidget(self.workspace_area, 1)
 
-        export_box = QGroupBox("5  批量导出")
+        export_box = QGroupBox("导出设置")
+        self.export_options = export_box
         export_layout = QVBoxLayout(export_box)
         quantity_row=QHBoxLayout()
         quantity_row.addWidget(QLabel('生成数量'))
@@ -780,6 +801,16 @@ class MainWindow(QMainWindow):
         self.samples.valueChanged.connect(self.refresh_quantity_plan)
         self.batch_total.valueChanged.connect(self.refresh_quantity_plan)
         self.refresh_quantity_plan()
+        naming_row = QHBoxLayout()
+        naming_label = QLabel("文件名后缀")
+        self.output_suffix = QLineEdit(DEFAULT_OUTPUT_SUFFIX)
+        self.output_suffix.setMaxLength(MAX_OUTPUT_SUFFIX)
+        self.output_suffix.setPlaceholderText(DEFAULT_OUTPUT_SUFFIX)
+        self.output_suffix.setToolTip("生成图片和标注使用相同后缀。留空恢复默认后缀。")
+        naming_label.setBuddy(self.output_suffix)
+        naming_row.addWidget(naming_label)
+        naming_row.addWidget(self.output_suffix, 1)
+        export_layout.addLayout(naming_row)
         output_row = QHBoxLayout()
         self.output_path = QLineEdit()
         self.output_path.setPlaceholderText("选择输出文件夹，每次生成独立批次")
@@ -795,22 +826,23 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setEnabled(False)
         self.export_btn = self.button("批量生成", self.export, primary=True)
         action_row.addWidget(self.cancel_btn)
-        action_row.addWidget(self.export_btn)
         self.open_output_btn = self.button("打开结果", self.open_output)
         self.open_output_btn.setEnabled(False)
         action_row.addWidget(self.open_output_btn)
-        export_layout.addLayout(action_row)
+        action_row.addWidget(self.export_btn)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setValue(0)
-        export_layout.addWidget(self.progress)
+        self.progress.setFixedHeight(6)
         right.addWidget(export_box)
         self.message = QLabel("请导入 OK 底图，选择 NG 素材并圈选缺陷。")
         self.message.setObjectName("Message")
         self.message.setWordWrap(True)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.message.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        right.addWidget(self.message)
+        workspace_layout.addLayout(action_row)
+        workspace_layout.addWidget(self.progress)
+        workspace_layout.addWidget(self.message)
         right.addStretch(1)
         splitter.addWidget(workspace)
         splitter.setSizes([350, 960])
@@ -1571,7 +1603,7 @@ class MainWindow(QMainWindow):
             rotation=value(self.rotation), feather=value(self.feather), reference_gray=0 if self.auto_reference.isChecked() else value(self.reference),
             samples_per_ok=self.samples.value(), seed=self.seed.value(), class_name=self.class_name.text(), roi=self.roi,
             total_samples=self.batch_total.value() if self.quantity_mode.currentData()=='total' else 0,rois=tuple(self.rois),
-            export_vt_xml=self.vt_xml_check.isChecked())
+            export_vt_xml=self.vt_xml_check.isChecked(), output_suffix=self.output_suffix.text())
         s.validate()
         return s
 
@@ -1597,6 +1629,7 @@ class MainWindow(QMainWindow):
         self.export_btn.setEnabled(not busy)
         self.output_btn.setEnabled(not busy)
         self.output_path.setEnabled(not busy)
+        self.output_suffix.setEnabled(not busy)
         self.quantity_mode.setEnabled(not busy)
         self.samples.setEnabled(not busy)
         self.batch_total.setEnabled(not busy)
@@ -1857,6 +1890,7 @@ class MainWindow(QMainWindow):
             self.reference.setEnabled(s.reference_gray!=0)
             self.class_name.setText(s.class_name)
             self.vt_xml_check.setChecked(s.export_vt_xml)
+            self.output_suffix.setText(s.output_suffix)
             self.batch_total.setValue(s.total_samples or 100)
             self.quantity_mode.setCurrentIndex(self.quantity_mode.findData('total' if s.total_samples else 'per_ok'))
             self.refresh_quantity_plan()
@@ -1894,22 +1928,32 @@ class MainWindow(QMainWindow):
 def main():
     from diagnostic_log import setup_logging
     setup_logging()
-    parser = argparse.ArgumentParser(description="VT STUDIO 图像工具箱")
+    parser = argparse.ArgumentParser(description=PRODUCT_TITLE)
     parser.add_argument("--ng", nargs='+', help="启动时批量导入 NG 图，不自动圈选")
     parser.add_argument("--ok", nargs="*", help="启动时导入 OK 底图")
     parser.add_argument("--recipe", help="启动时加载配方")
     parser.add_argument("--script-tool", action='store_true',help='启动后打开脚本生成与测试')
     parser.add_argument("--camera-tool", action='store_true',help='启动后打开相机参数')
     args = parser.parse_args()
+    if sys.platform == 'win32' and getattr(sys, 'frozen', False):
+        # Give the VA window its own taskbar identity without changing existing pins.
+        from ctypes import windll
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID('LocalVisionTools.VAToolkit')
     app = QApplication(sys.argv[:1])
-    app.setApplicationName("VTStudioToolbox")
+    icon = Path(__file__).with_name('app.ico')
+    if icon.is_file():
+        app.setWindowIcon(QIcon(str(icon)))
+    app.setApplicationName("VAToolkit")
+    app.setApplicationDisplayName(PRODUCT_NAME)
+    app.setApplicationVersion(VERSION)
     app.setOrganizationName("LocalVisionTools")
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 10))
     from toolbox import ToolboxWindow
     window = ToolboxWindow()
     window.show()
-    QTimer.singleShot(1800, window.updates.check)
+    QTimer.singleShot(1800, window.updates.startup)
+    QTimer.singleShot(2200, window.guide.enable)
     if args.recipe:
         window.select_page(1)
         QTimer.singleShot(0, lambda: window.defect.apply_recipe(args.recipe))

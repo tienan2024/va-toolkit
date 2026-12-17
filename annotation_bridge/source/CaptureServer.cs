@@ -122,7 +122,7 @@ namespace PenBridge {
             if (!string.IsNullOrEmpty(selected)) {
                 var chosen = monitors.Find(s => s.Device == selected);
                 if (chosen != null) return new DisplayChoice(chosen.Bounds, chosen.Device, "工具箱指定的屏幕");
-                throw new InvalidOperationException("指定屏幕已断开，请在 VT 工具箱重新选择目标屏幕。");
+                throw new InvalidOperationException("指定屏幕已断开，请在 VA Toolkit重新选择目标屏幕。");
             }
             if (monitors.Count == 0) throw new InvalidOperationException("未读取到 Windows 屏幕，请检查显示设置。");
             var remote = monitors.FindAll(s => s.Spacedesk);
@@ -134,12 +134,12 @@ namespace PenBridge {
                     if (AspectGap(remote[1].Bounds, aspect) - AspectGap(remote[0].Bounds, aspect) > 0.02)
                         return new DisplayChoice(remote[0].Bounds, remote[0].Device, "与平板比例一致的 spacedesk 屏幕");
                 }
-                throw new InvalidOperationException("检测到多块 spacedesk 屏幕。请在 VT 工具箱的「目标屏幕」中选择。");
+                throw new InvalidOperationException("检测到多块 spacedesk 屏幕。请在 VA Toolkit的「目标屏幕」中选择。");
             }
             if (monitors.Count == 1) return new DisplayChoice(monitors[0].Bounds, monitors[0].Device, "唯一屏幕");
             var primary = monitors.Find(s => s.Primary);
             if (primary != null) return new DisplayChoice(primary.Bounds, primary.Device, "主屏幕（未检测到 spacedesk 扩展屏，按复制模式处理）");
-            throw new InvalidOperationException("检测到多块屏幕。请在 VT 工具箱的「目标屏幕」中选择投屏屏幕。");
+            throw new InvalidOperationException("检测到多块屏幕。请在 VA Toolkit的「目标屏幕」中选择投屏屏幕。");
         }
 
         static double AspectGap(Rectangle bounds, double aspect) {
@@ -536,7 +536,7 @@ namespace PenBridge {
                 if (!valid) {
                     if (++failures >= 5) { blockedUntil = DateTime.UtcNow.AddSeconds(30); failures = 0; }
                     log("平板配对失败：配对码不匹配");
-                    Deny(stream, json, "token", "配对码已失效，请在 VT 工具箱点「重新配对」");
+                    Deny(stream, json, "token", "配对码已失效，请在 VA Toolkit点「重新配对」");
                     return;
                 }
                 failures = 0;
@@ -836,7 +836,7 @@ namespace PenBridge {
             GetWindowThreadProcessId(window, out pid);
             if (pid == 0 || pid == OwnPid) return null;
             if (ProcessIntegrity(pid) > own)
-                return "目标窗口以管理员身份运行，Windows 拦截了平板输入。请右键 VT 工具箱选择「以管理员身份运行」后重试。";
+                return "目标窗口以管理员身份运行，Windows 拦截了平板输入。请右键 VA Toolkit选择「以管理员身份运行」后重试。";
             return null;
         }
 

@@ -1,4 +1,4 @@
-"""Shared native-widget visual language for the VT Studio toolbox."""
+"""Shared native-widget visual language for VA Toolkit."""
 from pathlib import Path
 THEME = """
 QMainWindow, QWidget { background: #f4f4f1; color: #263548; font-size: 13px; }

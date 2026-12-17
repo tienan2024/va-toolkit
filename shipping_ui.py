@@ -780,7 +780,7 @@ class ShippingPage(QWidget):
         layout.addLayout(header)
 
         tools = QHBoxLayout()
-        button(tools, '添加工位', self.add_station)
+        self.add_station_button = button(tools, '添加工位', self.add_station)
         button(tools, '自动布局', self.auto_layout)
         button(tools, '配件库', self.open_catalog)
         tools.addSpacing(10)

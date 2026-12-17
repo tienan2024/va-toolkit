@@ -27,6 +27,8 @@ class AnnotationReceiver(QObject):
     def __init__(self, executable, parent=None):
         super().__init__(parent)
         self.executable = executable
+        self.package_probe = False
+        self.probe_ports = None
         self.process = None
         self.messages = Queue()
         self.delivery = QTimer(self, interval=35)
@@ -45,11 +47,15 @@ class AnnotationReceiver(QObject):
             return
         self.failure = ''
         self.messages = Queue()
+        self.probe_ports = None
+        command = [str(self.executable)]
+        if self.package_probe:
+            command.append('--package-probe')
         try:
             # .NET Framework console streams need synchronous inherited
             # handles. QProcess uses overlapped named pipes on Windows.
             self.process = subprocess.Popen(
-                [str(self.executable)], cwd=self.executable.parent, stdin=subprocess.PIPE,
+                command, cwd=self.executable.parent, stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except OSError:
@@ -84,6 +90,8 @@ class AnnotationReceiver(QObject):
                 return
             kind = item.get('type')
             if kind == 'ready':
+                if self.package_probe:
+                    self.probe_ports = (item['bridgePort'], item['capturePort'])
                 self.deadline.stop()
                 self.ready = True
                 self.elevated = bool(item.get('elevated'))

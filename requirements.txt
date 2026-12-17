@@ -5,3 +5,4 @@ numpy>=1.24,<3
 PySide6>=6.6,<6.11.3
 openpyxl>=3.1,<4
 pywin32>=305; sys_platform == "win32"
+cryptography>=45,<52

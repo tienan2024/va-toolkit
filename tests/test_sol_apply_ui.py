@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT));sys.path.insert(0,str(ROOT/'tests'))
+from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication,QDialog
 from sol_apply_ui import SolApplyDialog
 from sol_apply import SolApplyError,discover_vm
@@ -28,7 +29,13 @@ class SolApplicationDesktopTests(unittest.TestCase):
                     dialog.output.setText(str(path));dialog.accept_valid()
                 self.assertNotEqual(dialog.result(),QDialog.DialogCode.Accepted);self.assertIn('不能覆盖',dialog.error.text())
                 self.assertEqual(path.read_bytes(),b'TEST_ONLY')
-            finally:dialog.deleteLater();self.app.processEvents()
+            finally:
+                # Keep the event loop alive while the asynchronous SDK lookup finishes.
+                finished = QThreadPool.globalInstance().waitForDone(15000)
+                self.app.processEvents()
+                dialog.deleteLater()
+                self.app.processEvents()
+                self.assertTrue(finished, 'VM discovery did not finish before test teardown')
 
     def test_apply_failure_restores_controls_and_discards_transient_credential(self):
         p=ScriptPage();request={'password':'SIMULATED_CREDENTIAL'}

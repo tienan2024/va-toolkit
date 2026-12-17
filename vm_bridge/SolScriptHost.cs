@@ -65,6 +65,12 @@ public sealed class SolScriptHost : MarshalByRefObject
             try {
                 object source=Activator.CreateInstance(sourceType,new object[]{(string)request["frame"]});
                 Call(archive,"Add",source,(string)Get(entry,"Name"),Get(entry,"CompressionMethod"),(bool)Get(entry,"IsUnicodeText"));
+                if(request.ContainsKey("server")) {
+                    object xml=((IEnumerable)archive).Cast<object>().Single(
+                        e=>((string)Get(e,"Name")).Replace('\\','/')=="SolutionFile/VmServer.xml");
+                    object metadata=Activator.CreateInstance(sourceType,new object[]{(string)request["server"]});
+                    Call(archive,"Add",metadata,(string)Get(xml,"Name"),Get(xml,"CompressionMethod"),(bool)Get(xml,"IsUnicodeText"));
+                }
                 Call(archive,"CommitUpdate");
             } catch {
                 try{Call(archive,"AbortUpdate");}catch{}
@@ -112,7 +118,25 @@ public sealed class SolScriptHost : MarshalByRefObject
             }
         }
     }
-    static string Compile(object module,object manager,uint id,string source) {
+    static void Bind(object solution,object module,Dictionary<string,object> request,bool write) {
+        if(!request.ContainsKey("bindings"))return;
+        foreach(Dictionary<string,object> link in (IEnumerable)request["bindings"]) {
+            string port="%"+link["port"]+"%",output=(string)link["output"];
+            object upstream=FindModule(solution,Convert.ToUInt32(link["src"]));
+            if(upstream==null)throw new Exception("Missing upstream module: "+link["src"]);
+            object dst=Leaves(Get(module,"Inputs")).Single(p=>(string)Get(p,"Name")==port);
+            object src=Leaves(Get(upstream,"Outputs")).Single(p=>(string)Get(p,"Name")==output);
+            if((string)Get(src,"TypeName")!=(string)Get(dst,"TypeName"))
+                throw new Exception("AI source type mismatch: "+port);
+            if(write) {
+                if(Get(dst,"RelateIO")!=null)throw new Exception("Input already linked: "+port);
+                dst.GetType().GetProperty("RelateIO").SetValue(dst,src,null);
+            }
+            if(!Object.Equals(Get(dst,"RelateIO"),src))
+                throw new Exception("Could not verify AI link: "+port);
+        }
+    }
+    static string Compile(object module,object manager,uint id,string source,string temporary) {
         // Same registration format as VM's ShellModuleControl.SetIOParams.
         foreach(string side in new[]{"Inputs","Outputs"}) {
             object container=Container(module,side=="Inputs"?"Input":"Output");
@@ -130,6 +154,8 @@ public sealed class SolScriptHost : MarshalByRefObject
             }
             Binary(module,side=="Inputs"?"AddInputParam":"AddOutputParam",Encoding.UTF8.GetBytes(buffer.ToString()+"\0"));
         }
+        // ShellContent imports and compiles immediately, so register new ports first.
+        Call(manager,"SetParamValue",id,"ShellContent",temporary,true);
         Binary(module,"SetShellContent",Encoding.UTF8.GetBytes(source));
         MethodInfo method=manager.GetType().GetMethods().Single(m=>m.Name=="GetBinaryData" && m.GetParameters().Length==4 && m.GetParameters()[2].ParameterType==typeof(byte[]).MakeByRefType());
         for(int attempt=0;attempt<40;attempt++) {
@@ -160,16 +186,19 @@ public sealed class SolScriptHost : MarshalByRefObject
             object manager=mt.GetField("mModuleManager").GetValue(mt.GetProperty("serverSDKManager").GetValue(null,null));
             bool write=(string)request["action"]=="apply";
             Ports(module,request,write);
+            Bind(solution,module,request,write);
             string compile="reload-only";
             if(write) {
                 string temporary=Path.Combine((string)request["work"],"import.cs");
                 File.WriteAllText(temporary,(string)request["source"],new UTF8Encoding(true));
-                Call(manager,"SetParamValue",id,"ShellContent",temporary,true);
-                compile=Compile(module,manager,id,(string)request["source"]);
+                compile=Compile(module,manager,id,(string)request["source"],temporary);
             }
             if((bool)Get(solution,"IsRunning"))throw new Exception("Unexpected execution state.");
             Static(st,"SaveAs",(string)request["output"],(string)request["password"]);
             return Json.Serialize(new{ok=true,module_id=id,compile=compile,flows_run=false});
+        } catch(Exception ex) {
+            // VM exceptions are not serializable across the SDK AppDomain.
+            throw new InvalidOperationException(ex.GetBaseException().Message);
         } finally {
             request["password"]=null;
             if(solution!=null) ((IDisposable)solution).Dispose();

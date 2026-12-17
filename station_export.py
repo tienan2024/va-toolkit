@@ -169,12 +169,18 @@ def _external_models(sw, folder, parts, bindings):
 
 
 def _new_doc(sw, kind):
-    template = sw.GetDocumentTemplate(kind, '', 0, 0., 0.)
-    template = Path(template) if template else None
-    if template and not template.is_file():
+    configured = Path(sw.GetDocumentTemplate(kind, '', 0, 0., 0.) or '')
+    template = configured if configured.is_absolute() and configured.is_file() else None
+    if not template:
+        # Some installations return "~BLANK_ASSY_TEMPLATE.asmdot" without a
+        # directory. Resolve the GB sibling beside a real SW template, never in cwd.
         standard = {1: 'gb_part.prtdot', 2: 'gb_assembly.asmdot', 3: 'gb_a4.drwdot'}
-        template = template.with_name(standard[kind])
-    if not template or not template.is_file():
+        for other in dict.fromkeys((kind, 1, 2, 3)):
+            path = Path(sw.GetDocumentTemplate(other, '', 0, 0., 0.) or '')
+            if path.is_absolute() and (path.parent / standard[kind]).is_file():
+                template = path.parent / standard[kind]
+                break
+    if not template:
         raise StationExportError('请在 SolidWorks 中配置默认零件、装配体和工程图模板。')
     doc = sw.NewDocument(str(template), 0, 0., 0.)
     if not doc:
@@ -301,6 +307,56 @@ def _generic_part(sw, part, path):
     return path, '', rotation, origin
 
 
+def _solid_extents(component):
+    """Take extrema along the station axes, not a rotated part bounding box.
+
+    SW supplies each leaf's transform relative to the top-level assembly, even
+    for a lens or housing nested inside the camera subassembly.
+    """
+    import pythoncom
+    from win32com.client import VARIANT
+    if _read(component, 'GetSuppression') == 0 or component.IsHidden(False):
+        return
+    if Path(_read(component, 'GetPathName')).suffix.lower() == '.sldasm':
+        for child in _read(component, 'GetChildren') or ():
+            yield from _solid_extents(child)
+        return
+    transform = np.array(_read(component.Transform2, 'ArrayData'))
+    axes = transform[:9].reshape(3, 3) @ STATION_TO_SW.T * transform[12]
+    offset = transform[9:12] @ STATION_TO_SW.T
+    info = VARIANT(pythoncom.VT_VARIANT | pythoncom.VT_BYREF, None)
+    bodies = component.GetBodies3(0, info)
+    if not bodies:
+        raise ValueError('部件无可用实体')
+    for body in bodies:
+        extents = []
+        for sign in (-1, 1):
+            xyz = []
+            for axis in axes.T:
+                ok, *point = body.GetExtremePoint(*map(float, sign * axis))
+                if not ok:
+                    raise ValueError('部件极值不可用')
+                xyz.append(point @ axis)
+            extents.append((offset + xyz)*1000)
+        yield extents
+
+
+def _component_bounds(component, box):
+    from station_installation import Bounds
+    try:
+        solids = np.array(list(_solid_extents(component)))
+        if solids.size and np.isfinite(solids).all():
+            return Bounds(tuple(solids[:, 0].min(axis=0)), tuple(solids[:, 1].max(axis=0)))
+    except Exception:
+        # Suppressed, lightweight and surface-only references can lack body data.
+        # Mark the coarser result in the delivered sheet.
+        pass
+    if box is not None and len(box) == 6 and np.isfinite(box).all():
+        x, z, ny, X, Z, nY = np.asarray(box) * 1000
+        return Bounds((x, -nY, z), (X, -ny, Z), estimated=True)
+    return None
+
+
 def _create_assembly(sw, diagram, folder, name, native, created=None):
     parts_folder = folder / '零件'
     parts_folder.mkdir(exist_ok=True)
@@ -336,6 +392,8 @@ def _create_assembly(sw, diagram, folder, name, native, created=None):
     doc.FixComponent()
     doc.ClearSelection2(True)
     doc.ForceRebuild3(False)
+    preview_boxes = []
+    installation_bounds = {}
     for component, values, part, (_, config, _, _) in zip(components, transforms, diagram.parts, models):
         if config and component.ReferencedConfiguration != config:
             raise StationExportError(f'「{part.name}」的配置未按画布来源加载。')
@@ -343,9 +401,15 @@ def _create_assembly(sw, diagram, folder, name, native, created=None):
             raise StationExportError(f'「{part.name}」未固定到画布坐标。')
         if not np.allclose(_read(component.Transform2, 'ArrayData')[:13], values[:13], atol=1e-7):
             raise StationExportError(f'「{part.name}」装配位置回读与画布不一致。')
+        # The machine wall is just context. Fit the optical installation, not the wall.
+        if part.model_id != 'cv1.machine':
+            box = component.GetBox(False, False)
+            preview_boxes.append(box)
+            if part.kind not in ('roller', 'material'):
+                installation_bounds[part.id] = _component_bounds(component, box)
     path = folder / f'{name}_工位装配.SLDASM'
     _save(doc, path)
-    return doc, path
+    return doc, path, preview_boxes, installation_bounds
 
 
 def _note(doc, text, x, y, height=.0032):
@@ -367,7 +431,7 @@ def _note(doc, text, x, y, height=.0032):
     return annotation
 
 
-def _drawing(sw, diagram, model, assembly, path, created, aisle_view):
+def _drawing(sw, diagram, model, assembly, path, created, aisle_view, *, template_scale=False, focus_table=True):
     doc = _new_doc(sw, 3)
     created.add(_read(doc, 'GetTitle'))
     sheet = _read(doc, 'GetCurrentSheet')
@@ -404,21 +468,35 @@ def _drawing(sw, diagram, model, assembly, path, created, aisle_view):
     if not view:
         raise StationExportError('无法从当前工位装配创建安装主视图。')
     view.UseSheetScale = 1
+    view.SetDisplayMode3(False, 2, False, False)  # hidden lines removed
     sheet.SetScale(1., 20., True, True)
     doc.ForceRebuild3(False)
     x0, y0, x1, y1 = _read(view, 'GetOutline')
-    ratio = max((x1-x0)/.221, (y1-y0)/.118)
-    denominator = next((scale for scale in (20, 25, 40, 50, 75, 100, 150, 200, 300)
-                        if scale >= 20 * ratio), 500)
+    from station_drawing_geometry import sheet_scale
+    denominator = sheet_scale(x1-x0, y1-y0, template_scale)
     if denominator != 20:
-        _read(sheet, 'SetScale', 1., float(denominator), True, True)
+        _read(sheet, 'SetScale', 1., float(denominator), False, False)
         doc.ForceRebuild3(False)
+    if not math.isclose(float(view.ScaleDecimal), 1 / denominator, rel_tol=1e-5):
+        raise StationExportError('图纸比例未生效，请检查 SolidWorks 视图设置。')
     if use_format:
+        # Only the template's border pattern count is shown as a stray "6".
+        # Exporting it as a zero-length DWG dimension also triggers an import
+        # warning. Hide that annotation on this copy before adding any dimensions.
+        dim = _read(_read(doc, 'GetFirstView'), 'GetFirstDisplayDimension5')
+        while dim:
+            following = _read(dim, 'GetNext5')
+            if dim.Type2 == 13:  # swScalarDimension
+                annotation = _read(dim, 'GetAnnotation')
+                pos = _read(annotation, 'GetPosition')
+                if pos and 0 <= pos[1] <= .006:
+                    annotation.Visible = 3  # swAnnotationHidden
+            dim = following
         # Fit the project name into the original title block's 55 mm project cell.
         _note(doc, diagram.title[:30] + ('…' if len(diagram.title) > 30 else ''), .208, .030, .0022)
-        _note(doc, f'1:{denominator}', .276, .015, .0021)
+        # The original sheet format already links the scale to the sheet.
     else:
-        _note(doc, diagram.title, .182, .038, .004)
+        _note(doc, diagram.title[:24] + ('…' if len(diagram.title) > 24 else ''), .182, .038, .004)
         _note(doc, f'安装接口图    A4    1:{denominator}    mm', .182, .023)
 
     # The original uses 367.0 rather than 367 for linear dimensions.
@@ -430,7 +508,8 @@ def _drawing(sw, diagram, model, assembly, path, created, aisle_view):
     previous = sw.GetUserPreferenceToggle(10)  # swInputDimValOnCreate
     try:
         sw.SetUserPreferenceToggle(10, False)
-        apply_installation_marks(doc, view, diagram, library.models if library else {}, STATION_TO_SW, denominator)
+        apply_installation_marks(doc, view, diagram, library.models if library else {}, STATION_TO_SW,
+                                 denominator, focus_table=focus_table)
     finally:
         sw.SetUserPreferenceToggle(10, previous)
     doc.ClearSelection2(True)
@@ -453,14 +532,67 @@ def _save_dwg(sw, drawing, path):
             raise StationExportError('导出的文件未通过 DWG 格式检查。')
 
 
-def _save_preview(sw, model, path, aisle_view):
+def _preview_rays(model, diagram, front_box):
+    """Add sight lines only to the unsaved preview. All native files are already closed for writing."""
+    from station_diagram import OPTICAL, aiming
+    from station_focus import reference_surface, target_world
+
+    surface = reference_surface(diagram.parts, diagram.focus)
+    rays = []
+    for part in diagram.parts:
+        if part.kind not in OPTICAL:
+            continue
+        hit = aiming(part, surface)
+        if hit:
+            rays.append(((part.x, part.y, part.z), hit[0]))
+    if not rays:
+        return
+    if diagram.focus_locked and front_box:
+        x, y, z = target_world(diagram.focus, surface)
+        radius = abs(front_box[4] - front_box[1]) * 10  # 1% of the view height, in mm
+        diamond = [(x+dx*radius, y, z+dz*radius) for dx, dz in ((0,1),(1,0),(0,-1),(-1,0),(0,1))]
+        rays.extend(zip(diamond, diamond[1:]))
+    sketch = model.SketchManager
+    model.ClearSelection2(True)
+    sketch.Insert3DSketch(True)
+    try:
+        sketch.AddToDB = True
+        for points in rays:
+            a, b = np.asarray(points) @ STATION_TO_SW / 1000
+            if 1e-6 < np.linalg.norm(a-b) <= 100:
+                sketch.CreateLine(*map(float, a), *map(float, b))
+    finally:
+        sketch.AddToDB = False
+        sketch.Insert3DSketch(True)
+        model.ClearSelection2(True)
+
+
+def _save_preview(sw, model, path, aisle_view, *, front_box=None, diagram=None):
     _activate(sw, model)
-    model.ShowNamedView2('', 7)
-    if aisle_view:
+    # SolidWorks offsets its bitmap by the width of the feature tree. Collapse it
+    # only in the export document, so the requested target remains on the centreline.
+    width = _read(model, 'GetFeatureManagerWidth')
+    try:
+        model.SetFeatureManagerWidth(0)
+        if diagram is not None:
+            _preview_rays(model, diagram, front_box)
+        return _capture_preview(model, path, aisle_view, front_box)
+    finally:
+        model.SetFeatureManagerWidth(width)
+
+
+def _capture_preview(model, path, aisle_view, front_box):
+    # The wall is on the opposite side of the CV1 assembly. Match the drawing.
+    front = front_box is not None
+    model.ShowNamedView2('', (2 if aisle_view else 1) if front else 7)
+    if aisle_view and not front:
         model.ActiveView.RotateAboutAxis(math.pi, 0., 0., 0., 0., 1., 0.)
     model.ViewZoomtofit2()
+    if front_box:
+        model.ViewZoomTo2(*front_box)
+    model.GraphicsRedraw2()
     bmp = path.with_suffix('.bmp')
-    if not model.SaveBMP(str(bmp), 1500, 1060) or not bmp.is_file():
+    if not model.SaveBMP(str(bmp), 2160, 1520) or not bmp.is_file():
         raise StationExportError('SolidWorks 无法生成模型预览。')
     with Image.open(bmp) as image:
         rgb = image.convert('RGB')
@@ -468,6 +600,40 @@ def _save_preview(sw, model, path, aisle_view):
             raise StationExportError('SolidWorks 模型预览为空。')
         rgb.save(path)
     bmp.unlink()
+    # Read the transform before restoring the feature tree. SaveBMP preserves
+    # the visible height, cropping or extending both sides about the centre.
+    try:
+        view = model.ActiveView
+        return _bitmap_projection(_read(view.Transform, 'ArrayData'), _read(view, 'GetVisibleBox'))
+    except Exception:
+        return None  # Keep the dimensional tables, never guess leader anchors.
+
+
+def _bitmap_projection(transform, visible):
+    left, top, right, bottom = visible
+    if bottom <= top or right <= left or not np.isfinite(transform).all():
+        return None
+    scale = 1520 / (bottom-top)
+    matrix = np.array(transform[:9]).reshape(3, 3)
+    axes = STATION_TO_SW @ matrix[:, :2] * (transform[12] * scale / 1000)
+    origin = (1080+(transform[9]-(right-left)/2)*scale, transform[10]*scale)
+    return np.vstack((axes, origin))
+
+
+def _save_pdf(sw, drawing, path):
+    """Keep SolidWorks text and line layout for colleagues who only need to print."""
+    from win32com.client import VARIANT
+    import pythoncom
+    data = sw.GetExportFileData(1)
+    if data:
+        data.ViewPdfAfterSaving = False
+    errors, warnings = _out_int(), _out_int()
+    ok = drawing.Extension.SaveAs(str(path), 0, 3, data or VARIANT(pythoncom.VT_DISPATCH, None), errors, warnings)
+    if not ok or errors.value or not path.is_file():
+        raise StationExportError(f'SolidWorks 输出 PDF 失败（{errors.value}）。')
+    with path.open('rb') as stream:
+        if stream.read(5) != b'%PDF-':
+            raise StationExportError('安装工程图 PDF 文件无效。')
 
 
 def _close_job_documents(sw, folder, created):
@@ -481,7 +647,8 @@ def _close_job_documents(sw, folder, created):
         sw.CloseDoc(title)
 
 
-def export_station(parent, diagram, progress=lambda _: None, bindings=None):
+def export_station(parent, diagram, progress=lambda _: None, bindings=None, *,
+                   template_scale=False, pdf=False, focus_table=True):
     """Export one immutable snapshot of the canvas, leaving source files untouched."""
     import pythoncom
     from win32com.client import dynamic
@@ -523,13 +690,29 @@ def export_station(parent, diagram, progress=lambda _: None, bindings=None):
             if external:
                 native.update(_external_models(sw, folder / '零件/导入', external, bindings))
             aisle_view = any(part.model_id == 'cv1.machine' for part in diagram.parts)
-            model, assembly = _create_assembly(sw, diagram, folder, name, native, created)
+            model, assembly, boxes, bounds = _create_assembly(sw, diagram, folder, name, native, created)
             progress('正在从新装配生成安装工程图与 DWG…')
             drawing_path = folder / f'{name}_安装接口图.SLDDRW'
-            drawing = _drawing(sw, diagram, model, assembly, drawing_path, created, aisle_view)
+            drawing = _drawing(sw, diagram, model, assembly, drawing_path, created, aisle_view,
+                               template_scale=template_scale, focus_table=focus_table)
             _save_dwg(sw, drawing, drawing_path.with_suffix('.dwg'))
-            progress('正在生成同一装配的彩色预览…')
-            _save_preview(sw, model, folder / f'{name}_模型预览.png', aisle_view)
+            if pdf:
+                _save_pdf(sw, drawing, drawing_path.with_suffix('.pdf'))
+            progress('正在生成轴测图和焦点正视图…')
+            from station_drawing_geometry import front_window
+            originals = folder / '原始预览'
+            originals.mkdir()
+            iso = originals / f'{name}_模型预览.png'
+            front = originals / f'{name}_模型预览_正视图.png'
+            iso_projection = _save_preview(sw, model, iso, aisle_view)
+            # The last image uses a temporary sketch. Never save the assembly again after this call.
+            front_projection = _save_preview(sw, model, front, aisle_view, diagram=diagram,
+                                             front_box=front_window(diagram, boxes, aisle_view))
+            progress('正在标注光路、安装空间和底座孔位…')
+            from station_installation import installation_plan
+            from station_preview import export_sheets
+            plan = installation_plan(diagram, native_bounds=bounds)
+            export_sheets(plan, folder, name, iso, iso_projection, front, front_projection, aisle_view)
         finally:
             _close_job_documents(sw, folder, created)
         return folder

@@ -23,6 +23,14 @@ def verify_package(report_path):
         from engine import load_gray, load_image, VERSION
         report['qt_version'] = QtCore.qVersion()
         report['tool_version'] = VERSION
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        # Check the verifier in the packaged executable with RFC 8032 test vector 1.
+        public_key = bytes.fromhex('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')
+        signature = bytes.fromhex(
+            'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155'
+            '5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b')
+        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, b'')
+        report['ota_signature_runtime'] = True
         if sys.platform == 'win32':
             kernel = ctypes.WinDLL('kernel32', use_last_error=True)
             kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
@@ -48,6 +56,13 @@ def verify_package(report_path):
                 return False
         startup_probe=StartupProbe();app.installEventFilter(startup_probe)
         toolbox = ToolboxWindow()
+        from PySide6.QtWidgets import QLabel
+        if (toolbox.windowTitle() != 'VA Toolkit · 视觉与自动化工具箱'
+                or toolbox.findChild(QLabel, 'Brand').text() != 'VA Toolkit'
+                or toolbox.findChild(QLabel, 'BrandMark').text() != 'VA'
+                or toolbox.windowIcon().isNull()):
+            raise RuntimeError('Unexpected product name or missing app icon')
+        report['product_name'] = 'VA Toolkit'
         if startup_shows:raise RuntimeError('Unexpected top-level windows during construction: '+str(startup_shows))
         toolbox.show()
         toolbox.select_page(1)
@@ -81,6 +96,7 @@ def verify_package(report_path):
             annotation = toolbox.annotation
             # The package check must not start an adb server on the build machine.
             annotation.auto_usb = False
+            annotation.receiver.package_probe = True
             receiver_exe = BRIDGE / RECEIVER
             check = subprocess.run([str(receiver_exe), '--selftest'], capture_output=True, timeout=60,
                                    creationflags=subprocess.CREATE_NO_WINDOW)
@@ -129,8 +145,9 @@ def verify_package(report_path):
                     raise RuntimeError('Packaged input-control command did not reach the receiver')
                 points=[]
                 annotation.receiver.calibration.connect(points.append)
-                with (socket.create_connection(('127.0.0.1',18765), timeout=3),
-                      socket.create_connection(('127.0.0.1',18767), timeout=3) as client, client.makefile('rwb') as stream):
+                bridge_port, capture_port = annotation.receiver.probe_ports
+                with (socket.create_connection(('127.0.0.1', bridge_port), timeout=3),
+                      socket.create_connection(('127.0.0.1', capture_port), timeout=3) as client, client.makefile('rwb') as stream):
                     def request(data):
                         stream.write((json.dumps(data)+'\n').encode())
                         stream.flush()
@@ -525,6 +542,22 @@ def verify_package(report_path):
             if '0 次' not in script_page.test_status.text() or script_page.output_values.item(0,2).text()!='1|1|1|1|1':
                 raise RuntimeError('Frozen no-AI compatibility failed')
             report.update(script_gui_compiled=True,script_regression_passed=18,script_no_ai_compatible=True,script_ngtype_auto_parse=True,script_csharp_highlight=True)
+            # Exercise two VM label arrays with identical text and different meanings.
+            multi=default_config()
+            multi['ai_sources']=[dict(name='结构',result='aiResult',labels='Label_name'),
+                                 dict(name='内装',result='aiResult2',labels='Label_name2')]
+            multi['aliases']=[dict(source='结构',match='exact',value='折角',type='导流层折角'),
+                              dict(source='内装',match='exact',value='折角',type='内装折角')]
+            script_page.load_config(multi)
+            for _,flag,state,labels in script_page.test_channels.values():
+                flag.setCurrentIndex(1)
+                state.setCurrentIndex(0)
+                labels.setPlainText('折角')
+            script_page.start_test('frame')
+            wait_worker(script_page)
+            if script_page.output_values.item(0,2).text()!='1|1|0|1|0':
+                raise RuntimeError('Multi-AI script failed: '+script_page.message.text())
+            report['script_multi_ai']=True
             # New port editor must affect the compiled source, including array API keys.
             script_page.load_config(default_config());panel=script_page.variables
             panel.tables['输入'].item(2,1).setText('检测标签')
@@ -750,6 +783,10 @@ def verify_package(report_path):
             number_fields=0
             for page_index in range(4):
                 toolbox.select_page(page_index);app.processEvents()
+                if page_index == 1:
+                    # The defect number fields live on the synthesis settings tab.
+                    window.controls.setCurrentIndex(2)
+                    app.processEvents()
                 choices=toolbox.pages.widget(page_index).findChildren(QComboBox)
                 choice=next(c for c in choices if c.isVisible() and c.isEnabled())
                 choice.showPopup();app.processEvents()
@@ -763,6 +800,7 @@ def verify_package(report_path):
                     if spin.lineEdit().width()*2<=spin.width():
                         raise RuntimeError(f'Number box text area collapsed on page {page_index} under Qt {QtCore.qVersion()}')
             if number_fields<10:raise RuntimeError(f'Only {number_fields} number boxes were checked')
+            window.controls.setCurrentIndex(0)
             report['number_fields_visible']=True
             camera_page.load_settings(CameraSettings(height_override=3200,ppr=2000,products_per_minute=400))
             keys={n['key']:n['value'] for n in camera_page.plan['nodes']}
@@ -810,7 +848,7 @@ if __name__ == '__main__':
             sys.exit(2)
         sys.exit(verify_package(sys.argv[index+1]))
     cli_args = sys.argv[1:]
-    is_cli = Path(sys.executable).stem.casefold() == 'vtstudiocli'
+    is_cli = Path(sys.executable).stem.casefold() in ('vatoolkitcli', 'vtstudiocli')
     if '--cli' in cli_args:
         cli_args.remove('--cli')
         is_cli = True
@@ -824,7 +862,7 @@ if __name__ == '__main__':
             sys.argv.remove('--no-update-redirect')
         else:
             try:
-                newer = preferred_executable(VERSION)
+                newer = preferred_executable(VERSION, current_path=sys.executable)
                 if newer:
                     start_executable(newer, sys.argv[1:])
                     sys.exit(0)

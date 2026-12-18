@@ -184,6 +184,8 @@ class ToolboxWindow(QMainWindow):
         set_state_provider(self.diagnostic_state)
         from update_ui import UpdateController
         self.updates = UpdateController(self)
+        from model_library_ui import LibraryController
+        self.model_updates = LibraryController(self)
         self.guide = Walkthrough(self)
         self.pages.currentChanged.connect(self.guide.page_changed)
         self.pet = None
@@ -235,6 +237,7 @@ class ToolboxWindow(QMainWindow):
         current = self.property('vtTheme')
         dialog = AppearanceDialog(current, self)
         self.updates.settings_open = True
+        self.model_updates.check(automatic=True)
         try:
             result = dialog.exec()
             if result == 3:
@@ -396,7 +399,10 @@ class ToolboxWindow(QMainWindow):
         return box.clickedButton() is close
 
     def closeEvent(self, event):
-        if self.updates.busy and self.updates.phase in ('downloading', 'installing'):
+        if self.model_updates.transferring:
+            self.statusBar().showMessage('工位模型库正在下载或安装，请等待完成或在系统设置中取消下载。', 5000)
+            event.ignore()
+        elif self.updates.busy and self.updates.phase in ('downloading', 'installing'):
             self.statusBar().showMessage('正在安装更新，完成后再关闭。', 5000)
             event.ignore()
         elif self.station.is_busy():

@@ -13,8 +13,26 @@ import numpy as np
 from station_diagram import Diagram, DiagramError, Mate, PARTS, make_part, validate_diagram
 from station_mates import Port, check_mates
 
-CATALOG_PATH = Path(__file__).resolve().parent / 'assets' / 'station-cad' / 'cv1.vtmodels.gz'
-EXTRA_LIBRARY = CATALOG_PATH.with_name('catalog.zip')
+from engine import VERSION
+from model_library import current_source, storage
+
+# Pin the source for this process. Another instance may install a newer
+# library while a SolidWorks export still depends on these exact files.
+_source = None
+
+
+def active_source():
+    global _source
+    if _source is None:
+        _source = current_source(storage(), VERSION)
+    return _source
+
+
+def use_source(source):
+    global _source
+    _source = source
+
+
 MAX_CATALOG_BYTES = 8_000_000
 MAX_MODEL_TRIANGLES = 32_000
 
@@ -53,7 +71,7 @@ def check_models(diagram, models):
             continue
         model = models.get(part.model_id)
         if model is None:
-            raise DiagramError(f'部件「{part.name}」缺少模型库，请使用含该模型的版本打开。')
+            raise DiagramError(f'部件「{part.name}」缺少模型，请到「系统设置 → 工位模型库」下载或更新后重试。')
         if model.kind != part.kind or model.size != (part.length, part.width, part.height):
             raise DiagramError(f'部件「{part.name}」的规格与模型库不一致。')
 
@@ -173,11 +191,17 @@ def load_stock(path):
         raise DiagramError('扩展零件库无法读取，请重新解压完整安装包。') from error
 
 
-@lru_cache(maxsize=1)
 def bundled_library():
-    if not CATALOG_PATH.is_file():
+    return library_at(active_source().folder)
+
+
+@lru_cache(maxsize=2)
+def library_at(folder):
+    catalog = folder / 'cv1.vtmodels.gz'
+    stock = folder / 'catalog.zip'
+    if not catalog.is_file():
         return None
-    library = load_library(CATALOG_PATH)
-    if EXTRA_LIBRARY.is_file():
-        library = replace(library, models={**library.models, **load_stock(EXTRA_LIBRARY)})
+    library = load_library(catalog)
+    if stock.is_file():
+        library = replace(library, models={**library.models, **load_stock(stock)})
     return library

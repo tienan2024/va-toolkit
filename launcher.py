@@ -31,6 +31,12 @@ def verify_package(report_path):
             '5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b')
         Ed25519PublicKey.from_public_bytes(public_key).verify(signature, b'')
         report['ota_signature_runtime'] = True
+        # Check that the frozen public client includes the encrypted model reader.
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        cipher, nonce = AESGCM(AESGCM.generate_key(bit_length=128)), os.urandom(12)
+        if cipher.decrypt(nonce, cipher.encrypt(nonce, b'model', None), None) != b'model':
+            raise RuntimeError('Model library decryption unavailable')
+        report['model_library_runtime'] = True
         if sys.platform == 'win32':
             kernel = ctypes.WinDLL('kernel32', use_last_error=True)
             kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
@@ -55,6 +61,10 @@ def verify_package(report_path):
                     startup_shows.append(obj.metaObject().className())
                 return False
         startup_probe=StartupProbe();app.installEventFilter(startup_probe)
+        # Smoke tests must reflect only the package, even on a workstation with downloaded models.
+        import station_cad
+        from model_library import BUNDLED, Source
+        station_cad.use_source(Source(BUNDLED))
         toolbox = ToolboxWindow()
         from PySide6.QtWidgets import QLabel
         if (toolbox.windowTitle() != 'VA Toolkit · 视觉与自动化工具箱'
@@ -234,10 +244,10 @@ def verify_package(report_path):
             finally:
                 shipment.close()
             report['shipping_excel_export'] = True
-            from station_cad import CATALOG_PATH, check_models
+            from station_cad import check_models
             from station_diagram import aiming, load_diagram, optical_angle
             from station_mates import check_mates
-            from station_export import NATIVE_LIBRARY, export_station
+            from station_export import export_station
             import pythoncom
             from win32com.client import dynamic
             toolbox.select_page(6)
@@ -251,8 +261,8 @@ def verify_package(report_path):
                 raise RuntimeError('Station part library sections are unavailable')
             report['station_cad_library'] = False
             report['station_stock_count'] = sum(bool(m.category) for m in station.models.values())
-            if CATALOG_PATH.is_file():
-                if not NATIVE_LIBRARY.is_file():
+            if (BUNDLED / 'cv1.vtmodels.gz').is_file():
+                if not (BUNDLED / 'cv1-parts.zip').is_file():
                     raise RuntimeError('CV1 native parts are missing')
                 if os.environ.get('VT_VERIFY_SOLIDWORKS_EXPORT') == '1':
                     exported = export_station(root, station.diagram())

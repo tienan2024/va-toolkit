@@ -4,7 +4,7 @@ from pathlib import Path
 import time
 
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, QSignalBlocker
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QSignalBlocker
 from PySide6.QtGui import (QBitmap, QColor, QFont, QGuiApplication, QImage, QKeySequence,
                            QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGraphicsDropS
 from appearance import appearance_settings, save_preferences
 
 FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
-         Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
+         Qt.WindowType.NoDropShadowWindowHint)
 SIZES = {'小': 134, '标准': 186, '大': 248}
 
 
@@ -142,8 +142,8 @@ class PetDialog(QWidget):
         self.note.setWordWrap(True)
         box.addWidget(self.note)
         actions = QHBoxLayout()
-        self.open = QPushButton('打开工具箱')
-        self.open.clicked.connect(self.view_workspace)
+        self.open = QPushButton('查看脚本')
+        self.open.clicked.connect(self.open_or_undo)
         actions.addWidget(self.open)
         actions.addStretch()
         self.stop = QPushButton('停止')
@@ -178,6 +178,7 @@ class PetDialog(QWidget):
         self.stop.setVisible(busy)
         self.stop.setEnabled(busy and not a.job.cancel.is_set())
         self.open.setVisible(not review or busy)
+        self.open.setText('撤回修改' if a.undo_pair and not busy else '查看脚本')
         self.primary.setVisible(not busy)
         self.import_button.setVisible(not (busy or review))
         self.import_button.setEnabled(not a.page.is_busy())
@@ -214,6 +215,13 @@ class PetDialog(QWidget):
         # Wrapped text can change the final height one layout pass after show().
         if self.isVisible():
             self.place()
+
+    def open_or_undo(self):
+        if self.assistant.undo_pair and not self.assistant.job:
+            self.assistant.revert()
+            self.refresh()
+        else:
+            self.view_workspace()
 
     def view_workspace(self):
         self.hide()
@@ -258,11 +266,12 @@ class PetDialog(QWidget):
 
 
 class DesktopPet(QWidget):
-    """An unowned tool window survives main-window minimization on Windows."""
+    """A floating tool window owned by, and always confined to, the toolbox."""
     def __init__(self, host):
-        # Giving this window the main window as a native owner would make
-        # Windows hide it automatically when the owner is minimized.
-        super().__init__(None, FLAGS | Qt.WindowType.WindowDoesNotAcceptFocus)
+        super().__init__(host, FLAGS | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.available = False
+        self.offset = None
+        host.installEventFilter(self)
         self.host, self.assistant = host, host.script.assistant
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -289,9 +298,28 @@ class DesktopPet(QWidget):
         screen.availableGeometryChanged.connect(self.relocate)
 
     def screen_area(self, point=None):
-        point = self.geometry().center() if point is None else point
-        screen = QGuiApplication.screenAt(point)
-        return (screen or self.host.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        return QRect(self.host.mapToGlobal(QPoint()), self.host.size()).adjusted(4, 4, -4, -4)
+
+    def set_available(self, enabled):
+        self.available = enabled
+        self.follow_host()
+
+    def eventFilter(self, obj, event):
+        if obj is self.host and event.type() in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.Move,
+                                                QEvent.Type.Resize, QEvent.Type.WindowStateChange):
+            self.follow_host()
+        return super().eventFilter(obj, event)
+
+    def follow_host(self):
+        if not self.available or not self.host.isVisible() or self.host.isMinimized():
+            self.hide()
+            return
+        area = self.screen_area()
+        if self.offset is None:
+            self.reset_position(save=False)
+        self.move(clamped(area.topLeft()+self.offset, self.size(), area))
+        self.show()
+        self.panel.place()
 
     def configure(self):
         settings = appearance_settings()
@@ -312,6 +340,7 @@ class DesktopPet(QWidget):
             self.reset_position(save=False)
         else:
             self.move(clamped(pos, self.size(), self.screen_area(pos+self.rect().center())))
+        self.offset = self.pos() - self.screen_area().topLeft()
         self.changed()
 
     def remember(self, **values):
@@ -321,8 +350,9 @@ class DesktopPet(QWidget):
             self.host.statusBar().showMessage(str(exc), 5000)
 
     def reset_position(self, save=True):
-        area = self.host.screen().availableGeometry()
+        area = self.screen_area()
         self.move(clamped(area.bottomRight()-QPoint(self.width()+23, self.height()+18), self.size(), area))
+        self.offset = self.pos() - area.topLeft()
         self.panel.place()
         if save:
             self.remember(petPosition=self.pos())
@@ -356,10 +386,14 @@ class DesktopPet(QWidget):
         super().hideEvent(event)
 
     def shutdown(self):
+        self.available = False
+        self.host.removeEventFilter(self)
         self.hide()
         self.deleteLater()
 
     def open_dialog(self):
+        if not self.isVisible():
+            return
         self.panel.refresh()
         self.panel.show()
         self.panel.raise_()
@@ -375,12 +409,13 @@ class DesktopPet(QWidget):
         host.select_page(2)
         # Direct user navigation takes precedence over a pending first-use tour.
         host.guide.pending.stop()
-        host.script.tabs.setCurrentWidget(self.assistant)
+        host.script.tabs.setCurrentIndex(0)
         if activate:
             host.setWindowState(host.windowState() & ~Qt.WindowState.WindowMinimized)
             host.show()
             host.raise_()
             host.activateWindow()
+            self.assistant.show_changes()
 
     def enterEvent(self, event):
         self.hovered = True
@@ -409,6 +444,7 @@ class DesktopPet(QWidget):
         self.dragging = True
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
         self.move(clamped(self.origin+delta, self.size(), self.screen_area(mouse)))
+        self.offset = self.pos() - self.screen_area().topLeft()
         if self.panel.isVisible():
             self.panel.place()
         self.update()
@@ -430,7 +466,8 @@ class DesktopPet(QWidget):
     def contextMenuEvent(self, event):
         menu = QMenu(self)
         talk = menu.addAction('收起对话' if self.panel.isVisible() else '展开对话')
-        view = menu.addAction('打开脚本助手')
+        view = menu.addAction('查看脚本修改' if self.assistant.candidate else '查看脚本')
+        install = menu.addAction('安装 Codex 技能')
         sizes = menu.addMenu('宠物大小')
         actions = {}
         for title, height in SIZES.items():
@@ -446,6 +483,13 @@ class DesktopPet(QWidget):
             self.panel.hide() if self.panel.isVisible() else self.open_dialog()
         elif choice == view:
             self.panel.view_workspace()
+        elif choice == install:
+            from assistant_skill import install_skill
+            try:
+                install_skill()
+                self.host.statusBar().showMessage('已安装 va-toolkit，可在新 Codex 会话中使用。', 7000)
+            except (OSError, ValueError) as exc:
+                self.host.statusBar().showMessage(str(exc), 7000)
         elif choice in actions:
             self.remember(petHeight=actions[choice])
             self.configure()
@@ -453,7 +497,7 @@ class DesktopPet(QWidget):
             self.reset_position()
         elif choice == hide:
             self.remember(petEnabled=False)
-            self.hide()
+            self.set_available(False)
         menu.deleteLater()
 
     def badge(self):

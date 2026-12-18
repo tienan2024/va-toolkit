@@ -1,19 +1,13 @@
-"""Geometric invariants for previews. No SW installation needed for these tests."""
+"""Geometric invariants for installation drawings. No SW installation needed for these tests."""
 from dataclasses import replace
 import math
-import tempfile
 import unittest
-from unittest.mock import patch
-from pathlib import Path
 
 import numpy as np
-from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from station_diagram import Diagram, FocusTarget, Mate, make_part, sample_diagram
-from station_export import _bitmap_projection
-from station_installation import Bounds, FAR, NEAR, installation_plan
-from station_preview import _angle, export_sheets
+from station_installation import Bounds, FAR, NEAR, installation_plan, drilling_rings
 
 
 def bracket(x=0., z=0., y=-245., tilt=0.):
@@ -21,21 +15,12 @@ def bracket(x=0., z=0., y=-245., tilt=0.):
 
 
 class InstallationTests(unittest.TestCase):
-    def test_canvas_menu_exports_without_solidworks(self):
+    def test_no_separate_hole_sheet(self):
         from station_diagram_ui import StationDiagramPage
         app = QApplication.instance() or QApplication([])
         page = StationDiagramPage()
         try:
-            if not page.model_library:
-                self.skipTest('本机未安装 CV1 库')
-            page._set_diagram(page.model_library.sample)
-            action = next(a for a in page.export_button.menu().actions() if '孔位' in a.text())
-            with tempfile.TemporaryDirectory() as temp:
-                target = Path(temp)/'安装确认.png'
-                with patch('station_diagram_ui.QFileDialog.getSaveFileName', return_value=(str(target), '')):
-                    action.trigger()
-                self.assertTrue(target.exists())
-                self.assertIsNone(page.export_worker)
+            self.assertFalse(any('孔位' in a.text() for a in page.export_button.menu().actions()))
         finally:
             page.close()
             app.processEvents()
@@ -63,7 +48,6 @@ class InstallationTests(unittest.TestCase):
         m = installation_plan(Diagram('测试', (base,))).mounts[0]
         np.testing.assert_allclose(m.pivot, (20., -245., 30.))
         np.testing.assert_allclose(m.at(FAR), (123., -245., 30.))
-        self.assertEqual(_angle(m), 0.)
         other = replace(base, tilt=37.)
         m = installation_plan(Diagram('测试', (other,))).mounts[0]
         self.assertAlmostEqual(math.dist(m.at(NEAR), m.at(FAR)), 50.)
@@ -107,27 +91,27 @@ class InstallationTests(unittest.TestCase):
         boxes[support.id] = Bounds((-100, -4, -5), (20, 100, 250))
         self.assertEqual(installation_plan(d, native_bounds=boxes).space.required, (121, 104, 255))
 
-    def test_native_projection_matches_aisle_direction_and_crop(self):
-        matrix = _bitmap_projection([-1,0,0,0,-1,0,0,0,1,1015,581.785714,0,1292.85714,0,0,0],
-                                    (9,196,2039,1101))
-        np.testing.assert_allclose(np.array([195,0,0,1]) @ matrix, (657., 977.), atol=1.)
+    def test_drawing_rings_only_on_known_parallel_bases(self):
+        parts = (bracket(42., 10.), replace(bracket(), yaw=30.),
+                 replace(bracket(), cad_file='other.SLDPRT'), make_part('base'))
+        self.assertEqual(list(drilling_rings(Diagram('工位', parts))),
+                         [((42., -245., 10.), 53., 103.)])
 
-    def test_renderer_with_and_without_known_slot(self):
-        app = QApplication.instance() or QApplication([])
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            image = QImage(2160, 1520, QImage.Format.Format_RGB32)
-            image.fill(0xffdddddd)
-            raw = root/'raw.png'
-            self.assertTrue(image.save(str(raw)))
-            for title, d in [('已知', Diagram('测试', (bracket(), make_part('camera')))),
-                             ('未知', sample_diagram())]:
-                plan = installation_plan(d)
-                transform = np.array([[1., 0.], [0., 0.], [0., -1.], [1080., 760.]])
-                export_sheets(plan, root, title, raw, transform, raw, None, True)
-                self.assertEqual((root/f'{title}_底座孔位图.png').exists(), title == '已知')
-                for f in root.glob(f'{title}_*.png'):
-                    sheet = QImage(str(f))
-                    self.assertEqual((sheet.width(), sheet.height()), (2160, 1520))
-                    self.assertNotEqual(sheet.pixel(100, 10), image.pixel(100, 10))
-        app.processEvents()
+    def test_stock_models_can_be_placed_and_reopened(self):
+        from station_cad import bundled_library, check_models
+        from station_diagram import save_diagram, load_diagram
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        lib = bundled_library()
+        if not lib or 'extra.rod-600' not in lib.models:
+            self.skipTest('No private stock catalog')
+        stock = [lib.prototype(k) for k, m in lib.models.items() if m.category]
+        self.assertEqual({p.width for p in stock if p.kind == 'guide'}, {400, 600, 800, 1000})
+        self.assertEqual(len([p for p in stock if p.kind == 'camera']), 3)
+        for p in stock:
+            if p.kind == 'guide':
+                self.assertEqual(lib.models[p.model_id].ports['axis'].limits, (73, p.width))
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/'test.json'
+            save_diagram(path, Diagram('工位', tuple(stock)))
+            check_models(load_diagram(path), lib.models)

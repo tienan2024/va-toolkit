@@ -78,6 +78,19 @@ class AssistantTests(unittest.TestCase):
         self.assertIn('内装检测', result['diff'])
         self.assertEqual(result['review']['base'], fingerprint(config))
 
+    def test_add_channel_uses_real_csharp_and_unique_inputs(self):
+        old = default_config()
+        plan = mapping(op='add_channel', key='背面', value='backResult', source='BackLabels')
+        verified = prepare(old, plan=plan)
+        self.assertEqual(verified['config']['ai_sources'][-1],
+                         dict(name='背面', result='backResult', labels='BackLabels', enabled=True))
+        self.assertIn('BackLabels', verified['diff'])
+        self.assertEqual(verified['tests']['passed'], verified['tests']['total'])
+        with self.assertRaises(ValueError):
+            apply_steps(verified['config'], plan)
+        with self.assertRaises(ValueError):
+            apply_steps(old, mapping(op='add_channel', key='背面', value='backResult'))
+
     def test_precedence_and_cancellation(self):
         with self.assertRaisesRegex(AssistantError, '匹配规则'):
             prepare(default_config(), plan=mapping(op='alias_exact',key='胶滴小点'))
@@ -107,7 +120,7 @@ class AssistantUiTests(unittest.TestCase):
     def setUp(self):
         self.page = ScriptPage()
         self.panel = self.page.assistant
-        self.page.tabs.setCurrentWidget(self.panel)
+        self.assertEqual(self.page.tabs.indexOf(self.panel), -1)
         self.addCleanup(self.page.close)
 
     def wait(self):
@@ -123,22 +136,22 @@ class AssistantUiTests(unittest.TestCase):
         old = p.form_state()
         with patch('script_assistant.request_plan',return_value=mapping()):
             a.prompt.setPlainText('把胶滴归到接头')
-            a.ask.click()
+            a.ask_or_stop()
             self.assertTrue(p.is_busy())
             self.wait()
         self.assertEqual(p.form_state(), old)
-        self.assertTrue(a.accept.isEnabled(),a.detail.toPlainText())
-        a.accept.click()
+        self.assertTrue(a.apply_button.isEnabled(),a.detail.toPlainText())
+        a.apply_button.click()
         self.assertEqual(p.config['aliases'][-1]['type'],'接头')
         self.assertFalse(p.staged)
-        a.undo.click()
+        a.revert()
         self.assertEqual(p.form_state(),old)
         a.start(plan=mapping())
         self.wait()
         p.product.setText('用户刚刚输入')
-        a.accept.click()
+        a.apply_button.click()
         self.assertEqual(p.product.text(), '用户刚刚输入')
-        self.assertFalse(a.accept.isEnabled())
+        self.assertFalse(a.apply_button.isEnabled())
 
     def test_custom_code_and_late_result_stay_private(self):
         p, a = self.page, self.panel
@@ -154,5 +167,5 @@ class AssistantUiTests(unittest.TestCase):
             a.ask_or_stop()
             self.wait()
         self.assertIsNone(a.candidate)
-        self.assertFalse(a.accept.isEnabled())
+        self.assertFalse(a.apply_button.isEnabled())
         self.assertTrue(p.config_panel.isEnabled())

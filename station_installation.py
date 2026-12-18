@@ -120,6 +120,14 @@ def _mount(part, label):
     return Mount(part.id, label, pivot, (x, z), 1 if normal[1] > 0 else -1)
 
 
+def drilling_rings(diagram):
+    """Pairs of allowable screw-centre radii in mm, before collision checks."""
+    for part in diagram.parts:
+        mount = _mount(part, part.name)
+        if mount is not None:
+            yield mount.pivot, NEAR, FAR
+
+
 def _wall_obstacles(parent):
     """Check the known CV1 wall outline and conveyor plate in wall coordinates."""
     if not parent or parent.model_id != 'cv1.machine' or parent.cad_file:
@@ -227,7 +235,7 @@ def installation_plan(diagram, models=None, native_bounds=None):
     # The associated rod already passes through its own bracket. Its collar is
     # inside that bracket's checked envelope and must not count as a collision.
     obstacles = [(p.name, bounds[p.id]) for p in bodies if p.id in bounds and
-                 p.id not in by_part and not (p.model_id == 'cv1.rod' and upstream_base(p.id))]
+                 p.id not in by_part and not ((p.model_id == 'cv1.rod' or (p.model_id or '').startswith('extra.rod-')) and upstream_base(p.id))]
     mounts = tuple(_check_mount(m, mounts, parts.get(parent.get(m.ident)), obstacles) for m in mounts)
     space = None
     if bounds and len(bounds) == len(bodies):

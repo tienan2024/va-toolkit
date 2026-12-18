@@ -106,7 +106,7 @@ const tools={
  image:{code:'ORIGIN',title:'固定原点，不拉伸图片。',detail:'批量裁边或补边，保持左上角像素对齐；需要时随图保留 XML 标注。',meta:['原图只读','按批次输出文件'],illustration:'image',tag:'CROP OR PAD',graphic:'左上角原点固定'},
  defect:{code:'SYNTHESIS',title:'有缺陷素材，就能扩充样图。',detail:'从 NG 图圈出缺陷区域，将缺陷迁移到合格底图，检查掩膜和边缘，再批量生成训练补充图。',meta:['支持灰度与 RGB','合成图不是实拍'],img:'defect.png',alt:'VA Toolkit 缺陷合成界面'},
  tablet:{code:'ANNOTATE',title:'用平板的笔，在电脑上标注。',detail:'把常用快捷键放到手边，用 Android 平板在电脑上的 VisionTrain 描边，减少来回切换。',meta:['Windows 接收端','Android 平板与 USB'],illustration:'tablet',tag:'TABLET INPUT',graphic:'笔触 / 多边形 / 快捷键'},
- script:{code:'VISIONMASTER',title:'改脚本，先看哪一位会变。',detail:'点开桌面宠物，告诉她改哪路检测、哪条规则。主窗口最小化时也能看进度。回到工具箱核对 C# 差异和输出位，再决定是否应用到 SOL 副本。',meta:['自然语言需要本机 Codex 和模型服务','支持离线导入修改单','写入副本需要 VM SDK'],img:'script.png',alt:'VA Toolkit VisionMaster 脚本生成与测试界面'},
+ script:{code:'VISIONMASTER',title:'改脚本，先看哪一位会变。',detail:'点开工具箱内的宠物，告诉她改哪路检测、哪条规则。跟随指针查看对应控件，核对 C# 差异和输出位后决定是否应用到 SOL 副本。',meta:['自然语言需要本机 Codex 和模型服务','支持离线导入修改单','写入副本需要 VM SDK'],img:'script.png',alt:'VA Toolkit VisionMaster 脚本生成与测试界面'},
  shipping:{code:'SHIPPING',title:'按工位理清设备和备料。',detail:'把工位挂到工控机，整理机柜和配件，导出 Excel 发货明细及按规格汇总的备料表。',meta:['Excel 明细','可复用工位预设'],img:'shipping.png',alt:'VA Toolkit 发货清单界面'},
 };
 const tabs=[...document.querySelectorAll('[role="tab"]')];

@@ -250,6 +250,7 @@ def verify_package(report_path):
             if station.palette_modes.findData('station') != 0 or station.palette_modes.findData('generic') != 1:
                 raise RuntimeError('Station part library sections are unavailable')
             report['station_cad_library'] = False
+            report['station_stock_count'] = sum(bool(m.category) for m in station.models.values())
             if CATALOG_PATH.is_file():
                 if not NATIVE_LIBRARY.is_file():
                     raise RuntimeError('CV1 native parts are missing')
@@ -520,6 +521,16 @@ def verify_package(report_path):
                           multi_roi_regions=2,vt_xml_export_count=5,vt_xml_polygon_export=True,multi_roi_recipe_restored=True)
             # The frozen GUI compiles the generated source and executes real C#.
             toolbox.select_page(2);script_page=toolbox.script
+            # Exercise DPAPI from the packaged executable, in an isolated workspace.
+            from work_session import Workspace
+            working = Workspace(root / 'test-drafts')
+            before_draft = script_page.form_state()
+            working.save(toolbox, [2])
+            script_page.product.setText('TEST_ONLY_changed')
+            Workspace(working.root).restore(toolbox)
+            if script_page.form_state() != before_draft:
+                raise RuntimeError('Packaged script draft could not be restored')
+            report['script_draft_restored'] = True
             from code_preview import CSharpPreview
             preview=script_page.code_views[0];preview.highlighter.rehighlight()
             if not isinstance(preview,CSharpPreview) or not preview.document().firstBlock().layout().formats():

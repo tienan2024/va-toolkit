@@ -296,7 +296,7 @@ def install_release(release, current_dir, progress=lambda text: None, root=None,
         tree = _unpack(zip_path, working)
         # Public builds can omit the locally supplied native CV1 library.
         relative = Path('_internal/assets/station-cad')
-        for name in ('cv1.vtmodels.gz', 'cv1-parts.zip', 'installation-a4.slddrt'):
+        for name in ('cv1.vtmodels.gz', 'cv1-parts.zip', 'installation-a4.slddrt', 'catalog.zip'):
             local = current_dir / relative / name
             packaged = tree / relative / name
             if local.is_file() and not packaged.exists():

@@ -1,20 +1,16 @@
 """A visible, reversible rule review inside the VM script workspace."""
 from copy import deepcopy
 from html import escape
-import math
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import QThread, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QTextOption
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
-                               QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget)
-
-from appearance import appearance_settings, guide_portrait
-from assistant_skill import install_skill
+from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit,
+                               QPushButton, QTextBrowser, QVBoxLayout)
+from assistant_cursor import ActionCursor
 from codex_bridge import AssistantError
 from script_assistant import load_review, prepare
-from script_generator import ScriptError
+from script_generator import ScriptError, ai_sources
 
 
 class RuleJob(QThread):
@@ -68,190 +64,76 @@ def _diff_html(result):
     return '<br>'.join(lines)
 
 
-class ScriptAssistant(QWidget):
-    """A candidate is valid only for the exact form and target that created it."""
-    petRequested = Signal()
+class ScriptAssistant(QDialog):
+    """A review-only dialog. Requests live in the pet or the external CLI."""
     activityChanged = Signal()
 
     def __init__(self, page):
         super().__init__(page)
         self.page = page
-        self.job = None
+        self.job = self.candidate = self.undo_pair = self.before = None
         self.problem = ''
-        self.candidate = self.undo_pair = self.before = None
-        self.tick = 0
-        self.clock = QTimer(self, interval=48)
-        self.clock.timeout.connect(self.animate)
+        self.phase_index = 0
+        self.display_mode = 'input'
+        self.cursor_demo = ActionCursor(page)
+        self.setWindowTitle('核对脚本修改')
+        self.resize(750, 550)
+        self.prompt = QPlainTextEdit(self)
+        self.prompt.hide()
+        self.prompt.textChanged.connect(self.drop_candidate)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 12)
-        layout.setSpacing(9)
-
-        header = QHBoxLayout()
-        self.portrait = QLabel()
-        self.portrait.setFixedSize(60, 64)
-        self.portrait.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.addWidget(self.portrait)
-        intro = QVBoxLayout()
-        self.title = _plain('脚本助手')
-        self.title.setStyleSheet('font-size:16px; font-weight:700; color:#263952')
-        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        intro.addWidget(self.title)
-        self.status = _plain('告诉我想改的规则，我会先生成对比并试跑。')
-        self.status.setObjectName('Subtle')
-        self.status.setWordWrap(True)
-        intro.addWidget(self.status)
-        header.addLayout(intro, 1)
-        self.pet_button = QPushButton('桌面宠物')
-        self.pet_button.setToolTip('在桌面显示宠物并展开对话')
-        self.pet_button.clicked.connect(self.petRequested.emit)
-        header.addWidget(self.pet_button)
-        self.install = QPushButton('安装技能')
-        self.install.setToolTip('安装或更新当前用户的 va-toolkit 技能，供外部 Codex 会话调用')
-        self.install.clicked.connect(self.install_current)
-        header.addWidget(self.install)
-        self.stop = QPushButton('停止')
-        self.stop.clicked.connect(self.ask_or_stop)
-        header.addWidget(self.stop)
-        layout.addLayout(header)
-        self.prompt = QPlainTextEdit()
-        self.prompt.setPlaceholderText('例如，把胶滴归入接头，保留其它规则和输出位顺序。')
-        self.prompt.setFixedHeight(70)
-        self.prompt.setStyleSheet('QPlainTextEdit {background:white;color:#193753;border:1px solid #bccbde;'
-                                  'border-radius:8px;padding:8px;font-size:14px;}'
-                                  'QPlainTextEdit:focus {border:1px solid #725498;}')
-        self.prompt.setTabChangesFocus(True)
-        layout.addWidget(self.prompt)
-        note = _plain('本机 Codex 会将需求和判定规则交给模型服务。请勿填写密码或敏感信息。')
-        note.setWordWrap(True)
-        note.setObjectName('Subtle')
-        note.setToolTip('发送分类、标签、独立信号、检测路名称及开关。工具箱不会附加 SOL、文件路径、脚本源码、产品名或变量备注。')
-        layout.addWidget(note)
-
-        actions = QHBoxLayout()
-        self.examples = QPushButton('示例')
-        self.examples.setMenu(QMenu(self.examples))
-        self.examples.menu().aboutToShow.connect(self.fill_examples)
-        self.open_review = QPushButton('导入修改单')
-        self.open_review.setToolTip('导入外部 Codex 生成的修改单，在本机重新编译并验证。')
-        self.open_review.clicked.connect(self.import_review)
-        self.ask = QPushButton('交给 Codex')
-        self.ask.setObjectName('Primary')
-        self.ask.clicked.connect(self.ask_or_stop)
-        actions.addWidget(self.examples)
-        actions.addWidget(self.open_review)
-        actions.addStretch(1)
-        actions.addWidget(self.ask)
-        layout.addLayout(actions)
-        self.inputs = (self.prompt, note, self.install, self.examples, self.open_review, self.ask)
-
-        self.steps = []
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        for text in ('读规则', '核对', '生成 C#', '离线测试', '待确认'):
-            label = _plain(text)
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            label.setFixedHeight(27)
-            self.steps.append(label)
-            row.addWidget(label, 1)
-        layout.addLayout(row)
-        self.timeline(0)
+        self.title = _plain()
+        self.status = _plain()
         self.detail = QTextBrowser()
         self.detail.setOpenLinks(False)
-        self.detail.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.detail.setMinimumHeight(62)
-        self.detail.setStyleSheet('QTextBrowser { background:white; color:#263952; border:1px solid #d6dfea;'
-                                  'border-radius:8px; padding:10px; font-size:13px; }')
+        layout.addWidget(self.title)
+        layout.addWidget(self.status)
         layout.addWidget(self.detail, 1)
-        footer = QHBoxLayout()
-        self.retry = QPushButton('重提需求')
-        self.retry.clicked.connect(self.retry_request)
-        footer.addWidget(self.retry)
-        self.undo = QPushButton('撤回修改')
-        self.undo.clicked.connect(self.revert)
-        self.undo.setEnabled(False)
-        footer.addWidget(self.undo)
-        footer.addStretch(1)
-        self.view = QPushButton('查看脚本')
-        self.view.clicked.connect(lambda: page.tabs.setCurrentIndex(0))
-        self.accept = QPushButton('采用修改')
-        self.accept.setObjectName('Primary')
-        self.accept.clicked.connect(self.adopt)
-        self.accept.setEnabled(False)
-        footer.addWidget(self.view)
-        footer.addWidget(self.accept)
-        layout.addLayout(footer)
-        self.prompt.textChanged.connect(self.drop_candidate)
-        self.welcome()
-
-    def mode(self, state):
-        self.display_mode = state
-        for w in self.inputs:
-            w.setVisible(state == 'input')
-        for w in self.steps:
-            w.setVisible(state != 'input')
-        self.stop.setVisible(state == 'working')
-        self.retry.setVisible(state in ('review','adopted'))
-        self.retry.setText('继续修改' if state == 'adopted' else '重提需求')
-        self.view.setVisible(state == 'adopted')
-        self.accept.setVisible(state == 'review')
-        self.undo.setVisible(self.undo_pair is not None and state in ('adopted','input'))
-
-    def retry_request(self):
-        self.drop_candidate()
-        self.welcome()
-        self.prompt.setFocus()
-        self.prompt.selectAll()
-
-    def refresh_avatar(self):
-        settings = appearance_settings()
-        portrait = guide_portrait(settings.value('ui/portrait','',type=str), 112)
-        portrait.setDevicePixelRatio(2)
-        self.portrait.setPixmap(portrait)
-        self.portrait.setContentsMargins(0, 0, 0, 0)
-        self.motion = settings.value('ui/motion', True, type=bool)
-        return QIcon(portrait)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        icon = self.refresh_avatar()
-        index = self.page.tabs.indexOf(self)
-        if index >= 0:
-            self.page.tabs.setTabIcon(index, icon)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        dismiss = QPushButton('放弃修改')
+        dismiss.clicked.connect(self.drop_candidate)
+        row.addWidget(dismiss)
+        row.addStretch()
+        self.apply_button = QPushButton('采用修改')
+        self.apply_button.setObjectName('Primary')
+        self.apply_button.setEnabled(False)
+        self.apply_button.clicked.connect(self.adopt)
+        row.addWidget(self.apply_button)
         self.sync_state()
 
     def welcome(self):
-        self.problem = ''
-        self.mode('input')
-        self.timeline(0)
-        self.status.setText('告诉我想改的规则，我会先生成对比并试跑。')
-        self.detail.setHtml('<b>可以这样改</b><br><br>把标签归到另一种次品分类，或只调整某一路 AI。'
-                            '<br>新增独立检测信号，调整输出顺序，或停用 AI 并保留端口。'
-                            '<br><br>采用后只更新当前表单。暂存、应用到 SOL 和另存均由你决定。')
+        self.display_mode = 'input'
+        self.hide()
         self.activityChanged.emit()
 
-    def install_current(self):
-        try:
-            path = install_skill()
-        except (OSError, ValueError) as exc:
-            self.status.setText('安装未完成，'+str(exc))
-        else:
-            self.status.setText('已安装 $va-toolkit。可在新的 Codex 会话中调用。')
-            self.install.setToolTip(str(path))
+    def show_changes(self):
+        if self.candidate:
+            self.open()
+            self.raise_()
 
-    def fill_examples(self):
-        menu = self.examples.menu()
-        menu.clear()
-        try:
-            config = self.page.read_config()
-        except (ScriptError, IndexError):
-            menu.addAction('请先补全左侧规则').setEnabled(False)
+    def demonstrate(self, config):
+        page = self.page
+        old = page.config
+        actions = []
+        if not old:
             return
-        types = config['types']
-        examples = [('增加独立信号', f'增加独立信号 外观Result，异常时归入{types[0]}，保留原有规则。'),
-                    ('修改标签映射', f'将包含“划伤”的标签归入{types[0]}，其余保持不变。'),
-                    ('切换 AI 判定', ('停用' if config['use_ai'] else '启用')+' AI 总开关，保留所有现有输入。')]
-        for label, text in examples:
-            menu.addAction(label, lambda checked=False, prompt=text: self.prompt.setPlainText(prompt))
+        sources = ai_sources(old), ai_sources(config)
+        if sources[0] != sources[1]:
+            added = len(sources[1]) > len(sources[0])
+            actions.append((page.channels, page.add_ai_button if added else page.channels,
+                            '添加 AI' if added else '调整检测路'))
+        if config['types'] != old['types']:
+            actions.append((page.ngtype_text, page.ngtype_text, '修改次品分类'))
+        if config['use_ai'] != old['use_ai'] and sources[0] == sources[1]:
+            actions.append((page.use_ai, page.use_ai, '切换 AI 判定'))
+        for name, widget, button, caption in (
+            ('aliases', page.aliases, page.add_alias_button, '归类规则'),
+            ('signals', page.signals, page.add_signal_button, '独立信号')):
+            if old[name] != config[name]:
+                added = len(config[name]) > len(old[name])
+                actions.append((widget, button if added else widget, ('添加' if added else '调整') + caption))
+        self.cursor_demo.play(actions)
 
     def state(self):
         return (self.page.active_target, deepcopy(self.page.form_state()))
@@ -267,8 +149,6 @@ class ScriptAssistant(QWidget):
             self.drop_candidate()
         if self.undo_pair and self.state() != self.undo_pair[0]:
             self.undo_pair = None
-            self.undo.setEnabled(False)
-            self.undo.hide()
             if self.display_mode == 'adopted':
                 self.welcome()
         self.activityChanged.emit()
@@ -276,34 +156,18 @@ class ScriptAssistant(QWidget):
     def drop_candidate(self):
         if self.candidate:
             self.candidate = None
-            self.accept.setEnabled(False)
+            self.cursor_demo.cancel()
+            self.apply_button.setEnabled(False)
             self.timeline(0)
             self.welcome()
             self.status.setText('需求或脚本已变更，请重新生成。')
 
-    def animate(self):
-        self.tick += 1
-        if self.motion:
-            shift = round(4*math.sin(self.tick*.20))
-            self.portrait.setContentsMargins(0, 4+shift, 0, 4-shift)
-        if self.motion and not self.tick % 9:
-            self.stop.setText('停止' + '·' * (1+(self.tick//9)%3))
-
     def timeline(self, active):
         self.phase_index = active
-        self.steps[-1].setText('已采用' if active==6 else '待确认')
-        for i, label in enumerate(self.steps, 1):
-            background, color = ('#E9EFF5','#566B81')
-            if i < active:
-                background, color = '#DDF3EC', '#116451'
-            elif i == active:
-                background, color = '#604997', 'white'
-            label.setStyleSheet(f'background:{background};color:{color};border-radius:5px;font-size:12px;')
 
     def ask_or_stop(self):
         if self.job:
             self.job.cancel.set()
-            self.stop.setEnabled(False)
             self.status.setText('正在停止，已完成的结果不会写入表单。')
             self.activityChanged.emit()
             return
@@ -313,11 +177,6 @@ class ScriptAssistant(QWidget):
             self.prompt.setFocus()
             return
         self.start(request=text)
-
-    def import_review(self):
-        path, _ = QFileDialog.getOpenFileName(self,'导入脚本修改单','','修改单 (*.json)')
-        if path:
-            self.open_review_file(path)
 
     def open_review_file(self, path):
         if self.page.is_busy() or self.candidate is not None:
@@ -349,24 +208,21 @@ class ScriptAssistant(QWidget):
         self.job.phase.connect(self.progress)
         self.job.failed.connect(self.failure)
         self.job.result.connect(self.ready)
-        self.job.finished.connect(self.finished)
-        self.mode('working')
+        self.job.finished.connect(self.on_job_finished)
+        self.display_mode = 'working'
         self.lock_controls(True)
         self.detail.setPlainText(('你的需求\n'+source['request']+'\n\n' if 'request' in source else '')+
                                  '已保留当前表单，接下来的操作均在副本中进行。')
         self.timeline(1)
         self.status.setText('正在读取当前脚本规则')
         self.activityChanged.emit()
-        self.clock.start()
+        self.cursor_demo.play([(self.page.ngtype_text, self.page.ngtype_text, "读取规则")])
         self.job.start()
 
     def lock_controls(self, busy):
-        for widget in (self.examples, self.install, self.open_review, self.prompt, self.page.sol_panel,
-                       self.page.config_panel, self.page.variables, self.page.run_button, self.page.regression_button):
+        for widget in (self.prompt, self.page.sol_panel, self.page.config_panel, self.page.variables,
+                       self.page.run_button, self.page.regression_button):
             widget.setEnabled(not busy)
-        self.undo.setEnabled(not busy and self.undo_pair is not None)
-        self.stop.setEnabled(True)
-        self.stop.setText('停止')
         self.page.update_stage_markers()
 
     def progress(self, phase, text):
@@ -379,7 +235,8 @@ class ScriptAssistant(QWidget):
 
     def failure(self, text):
         self.problem = text
-        self.mode('input')
+        self.display_mode = 'input'
+        self.cursor_demo.cancel()
         self.timeline(0)
         self.status.setText('脚本保持原样')
         self.detail.setPlainText(text)
@@ -390,21 +247,20 @@ class ScriptAssistant(QWidget):
             self.failure('已停止或目标已改变，请重新生成。')
             return
         self.candidate = result
-        self.mode('review')
+        self.display_mode = 'review'
+        self.demonstrate(result['config'])
         self.detail.setHtml(_diff_html(result))
         self.status.setText(f"{len(result['changes'])} 项改动  ·  {result['tests']['passed']} 项离线测试通过")
 
-    def finished(self):
+    def on_job_finished(self):
         job, self.job = self.job, None
         if job.cancel.is_set():
             self.candidate = None
             self.failure('已停止，当前脚本未改变。')
         job.deleteLater()
-        self.clock.stop()
-        self.portrait.setContentsMargins(0, 0, 0, 0)
         self.lock_controls(False)
         self.sync_state()
-        self.accept.setEnabled(self.candidate is not None)
+        self.apply_button.setEnabled(self.candidate is not None)
         self.activityChanged.emit()
 
     def adopt(self):
@@ -414,15 +270,17 @@ class ScriptAssistant(QWidget):
             self.drop_candidate()
             return
         result, self.candidate = self.candidate, None
-        self.accept.setEnabled(False)
+        self.apply_button.setEnabled(False)
+        self.cursor_demo.cancel()
         self.page.load_config(result['config'], ngtype_source=self.page.ngtype_source)
         if self.page.config != result['config'] or not self.page.sources:
             self.page.restore_form(self.before[1])
             self.failure('表单与已验证的规则不一致，已恢复原始配置。')
             return
         self.undo_pair = (self.state(), self.before)
-        self.mode('adopted')
-        self.undo.setEnabled(True)
+        self.display_mode = 'adopted'
+        self.hide()
+        self.activityChanged.emit()
         self.timeline(6)
         self.status.setText('已更新当前表单和 C#。尚未暂存或写入 SOL。')
         self.activityChanged.emit()
@@ -446,7 +304,6 @@ class ScriptAssistant(QWidget):
             return
         applied, original = self.undo_pair
         self.undo_pair = None
-        self.undo.setEnabled(False)
         if self.state() != applied:
             self.status.setText('目标或配置已变化，保留了后续修改。')
             return

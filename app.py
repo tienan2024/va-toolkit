@@ -1792,7 +1792,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.notify(f"配方保存失败：{exc}", True)
 
-    def save_recipe_to(self, path):
+    def save_recipe_to(self, path, *, workspace=False):
         entries=self.ready_entries()
         paths = list(self.ok_paths)
         active = {os.path.normcase(str(Path(p).resolve())) for p in paths}
@@ -1800,8 +1800,10 @@ class MainWindow(QMainWindow):
             if os.path.normcase(str(Path(original).resolve())) not in active:
                 paths.insert(index, original)
         save_pool_recipe(path,entries,self.settings(),paths,
-                         [{'path':d.path,'id':d.entry_id,'roi':list(d.roi),'rois':[list(r) for r in d.rois]} for d in self.ng_documents if d.asset is None])
-        self.mark_saved()
+                         [{'path':d.path,'id':d.entry_id,'roi':list(d.roi),'rois':[list(r) for r in d.rois]} for d in self.ng_documents if d.asset is None],
+                         workspace=workspace)
+        if not workspace:
+            self.mark_saved()
 
     def work_state(self):
         """The circled work a recipe keeps: NG assets with their ranges, and the parameters."""
@@ -1841,9 +1843,9 @@ class MainWindow(QMainWindow):
             return
         self.apply_recipe(path)
 
-    def apply_recipe(self, path):
+    def apply_recipe(self, path, *, workspace=False):
         try:
-            entries, s, paths, pending = load_pool_recipe(path)
+            entries, s, paths, pending = load_pool_recipe(path, workspace=workspace)
             self.last_annotation_deletion = None
             self.current_ng_index=-1
             self.ng_documents=[]
@@ -1900,6 +1902,8 @@ class MainWindow(QMainWindow):
             missing = len(self.inactive_recipe_paths)
             self.notify(f"配方已加载。{missing} 张底图不可用，原路径仍保留在配方中。" if missing else "配方已加载。可直接预览，或重新打开 NG 图更换素材。")
         except Exception as exc:
+            if workspace:
+                raise
             self.notify(f"配方加载失败：{exc}", True)
 
     def help(self):
@@ -1952,6 +1956,7 @@ def main():
     from toolbox import ToolboxWindow
     window = ToolboxWindow()
     window.show()
+    window.workspace.restore(window, skip_defect=bool(args.ok or args.ng or args.recipe))
     QTimer.singleShot(900, window, window.start_pet)
     QTimer.singleShot(1800, window.updates.startup)
     QTimer.singleShot(2200, window.guide.enable)

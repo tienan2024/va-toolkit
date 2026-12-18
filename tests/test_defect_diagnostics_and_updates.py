@@ -60,6 +60,16 @@ class PortableUpdateTests(SignedReleaseTests):
         self.assertEqual(updates[:-2], list(range(71, len(payload), 71)) + [len(payload)])
         self.assertEqual(updates[-2:], ['正在校验下载包…', '校验通过，正在安装…'])
 
+    def test_ota_retains_local_stock_catalog(self):
+        payload = self.package()
+        with TemporaryDirectory() as folder, patch('update_service._get', return_value=BytesIO(payload)):
+            relative = Path('_internal/assets/station-cad/catalog.zip')
+            source = Path(folder) / relative
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b'local catalog')
+            exe = install_release(self.release(payload), Path(folder), lambda _: None, root=Path(folder))
+            self.assertEqual((exe.parent / relative).read_bytes(), source.read_bytes())
+
     def test_speed_drops_when_stalled_and_recovers(self):
         from update_ui import DownloadStats, format_bytes
         with patch('update_ui.monotonic', return_value=0):

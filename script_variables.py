@@ -38,6 +38,7 @@ class VariablesPanel(QWidget):
         self.pending_password=False;self.last_error='';self.path=''
         self._session_password=None;self._session_path='';self._read_password=None
         self.external_sol=external_sol
+        self.script_page = parent if external_sol else None
         layout=QVBoxLayout(self);layout.setContentsMargins(12,12,12,12);layout.setSpacing(12)
         actions=QHBoxLayout();self.source=QComboBox();self.source.addItem('当前生成脚本');actions.addWidget(self.source,1)
         layout.addLayout(actions)
@@ -133,6 +134,18 @@ class VariablesPanel(QWidget):
         self.module.blockSignals(False);self.module_changed()
 
     def set_metadata(self,data,target_id=None):
+        page = self.script_page
+        rejected = False
+        if page is not None:
+            from work_session import solution_digest, reconnect_script
+            key = self.solution_key(data['path'])
+            page.solution_digests[key] = solution_digest(key)
+            accepted = reconnect_script(page, key)
+            rejected = accepted is False
+            previous = page.restored_target
+            if not target_id and previous and previous[0] == key and accepted:
+                target_id = previous[2]
+                page.restored_target = None
         if self.solution_key(data['path'])!=self._session_path:self.clear_session_password()
         self.path=data['path']
         self.path_display.setText(data['path']);self.path_display.setToolTip(data['path'])
@@ -147,7 +160,10 @@ class VariablesPanel(QWidget):
         if self.source.count()==1:self.source.addItem('SOL：'+Path(data['path']).name)
         else:self.source.setItemText(1,'SOL：'+Path(data['path']).name)
         self.source.setCurrentIndex(1);self.source.blockSignals(False);self.select_flow(module_id=target_id if target else None)
-        self.status.setText('已读取 '+str(len(data['scripts']))+' 个脚本模块；未运行或保存原 SOL。')
+        if rejected:
+            self.status.setText('方案内容已变化或无法核对，未关联原方案的暂存和草稿。')
+        else:
+            self.status.setText('已读取 '+str(len(data['scripts']))+' 个脚本模块；未运行或保存原 SOL。')
         self.set_controls(not self.is_busy())
 
     def mark_staged(self, targets, modified=()):

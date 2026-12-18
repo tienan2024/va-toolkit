@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import re
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
@@ -13,6 +14,7 @@ from station_diagram import Diagram, DiagramError, Mate, PARTS, make_part, valid
 from station_mates import Port, check_mates
 
 CATALOG_PATH = Path(__file__).resolve().parent / 'assets' / 'station-cad' / 'cv1.vtmodels.gz'
+EXTRA_LIBRARY = CATALOG_PATH.with_name('catalog.zip')
 MAX_CATALOG_BYTES = 8_000_000
 MAX_MODEL_TRIANGLES = 32_000
 
@@ -26,6 +28,7 @@ class CadModel:
     background: bool
     surfaces: tuple[tuple[str, np.ndarray], ...]
     ports: dict[str, Port]
+    category: str = ''
 
 
 @dataclass(frozen=True)
@@ -34,7 +37,14 @@ class CadLibrary:
     sample: Diagram
 
     def prototype(self, model_id):
-        return next(part for part in self.sample.parts if part.model_id == model_id)
+        for part in self.sample.parts:
+            if part.model_id == model_id:
+                return part
+        # Additional stock parts are independent of the example assembly.
+        model = self.models[model_id]
+        length, width, height = model.size
+        return replace(make_part(model.kind, model.label), model_id=model_id,
+                       length=length, width=width, height=height)
 
 
 def check_models(diagram, models):
@@ -124,6 +134,50 @@ def load_library(path):
         raise DiagramError('CV1 模型库无法读取，请重新解压完整安装包。') from error
 
 
+def load_stock(path):
+    """Read display meshes only. Native solids stay compressed until SW export."""
+    try:
+        with ZipFile(path) as archive:
+            if archive.getinfo('models.json').file_size > 1_000_000:
+                raise ValueError('Oversized index')
+            index = json.loads(archive.read('models.json'))
+            if index['schema'] != 'va-stock/1':
+                raise ValueError('Bad stock version')
+            result = {}
+            for row in index['models']:
+                ident = row['id']
+                if not re.fullmatch(r'extra\.[a-z0-9.-]{1,56}', ident) or ident in result:
+                    raise ValueError('Invalid stock key')
+                if len(row['size']) != 3 or not all(0 < x <= 5000 for x in row['size']):
+                    raise ValueError('Invalid stock dimensions')
+                category = row['category']
+                if not isinstance(category, str) or not category.strip():
+                    raise ValueError('Invalid stock group')
+                # Fixed little-endian float32, nine coordinates per facet.
+                name = 'mesh/' + ident + '.bin'
+                if archive.getinfo(name).file_size > MAX_MODEL_TRIANGLES * 36:
+                    raise ValueError('Oversized mesh')
+                vertices = np.frombuffer(archive.read(name), dtype='<f4').reshape(-1, 9)
+                offset = 0
+                for surface in row['mesh']:
+                    count = surface['count']
+                    if not isinstance(count, int) or count <= 0:
+                        raise ValueError('Invalid mesh range')
+                    surface['triangles'] = vertices[offset:offset+count]
+                    offset += count
+                if offset != len(vertices):
+                    raise ValueError('Invalid triangle count')
+                result[ident] = replace(_read_model(row), category=category)
+            return result
+    except (BadZipFile, OSError, EOFError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as error:
+        raise DiagramError('扩展零件库无法读取，请重新解压完整安装包。') from error
+
+
 @lru_cache(maxsize=1)
 def bundled_library():
-    return load_library(CATALOG_PATH) if CATALOG_PATH.is_file() else None
+    if not CATALOG_PATH.is_file():
+        return None
+    library = load_library(CATALOG_PATH)
+    if EXTRA_LIBRARY.is_file():
+        library = replace(library, models={**library.models, **load_stock(EXTRA_LIBRARY)})
+    return library

@@ -26,6 +26,7 @@ OPERATIONS = {
     'rename_type': '将类型 key 改名为 value，同步修改引用',
     'order': 'value 为全部现有类型以 - 分隔的新顺序',
     'ai': 'AI 总开关，value 为 on 或 off，保留输入端口',
+    'add_channel': '增加 AI 检测路，key 为名称，value 为判定变量，source 为标签数组变量',
     'channel': '设置已有检测路 key 的开关，value 为 on 或 off',
 }
 STEP_FIELDS = ('op', 'key', 'value', 'source')
@@ -54,7 +55,7 @@ def make_prompt(config, request):
         '无法表达、目标不明或缺少必要参数时，steps 返回空数组，message 用中文说明或提问。'
         '返回建议时 message 只概括改动，不声称已执行、测试或写入。'
         'steps 为最多 32 条依次执行的操作，op 对应下列键。未使用的字段必须为空字符串。'
-        '只有标签操作可使用 source 指定已有检测路名称，空表示全部。修改已有标签时沿用其匹配方式。'
+        '新增检测路时 source 填标签数组变量。标签操作可用 source 指定已有检测路名称，空表示全部。修改已有标签时沿用其匹配方式。'
         '指定来源的规则优先，同组首条生效。新增类型后才能引用，避免随意修改 NGtype。'
         '当本产品没有 AI 时用 ai 关闭总开关即可，不删除其他规则。'
         + json.dumps({'operations':OPERATIONS, 'current':model_context(config),
@@ -88,7 +89,7 @@ def _step(row):
     is_alias = op.endswith(('_exact', '_contains'))
     needs_value = not (op.startswith('remove_') or op == 'add_type')
     if (bool(key) != (op not in ('ai','order')) or bool(value) != needs_value or
-            (source and not is_alias)):
+            (source and not is_alias and op != 'add_channel')):
         raise AssistantError('操作参数与规则不匹配，请检查 '+op+'。')
     return op, key, value, source
 
@@ -132,6 +133,13 @@ def _mapping(c, op, key, value, source):
 
 def _edit(c, op, key, value, source):
     types = c['types']
+    if op == 'add_channel':
+        if not source:
+            raise AssistantError('请指定新检测路的标签数组变量。')
+        channels = deepcopy(ai_sources(c))
+        channels.append(dict(name=key, result=value, labels=source, enabled=True))
+        c.update(schema='vt-script-product/2', use_ai=True, ai_sources=channels)
+        return '添加 AI  '+key+' · '+value+' / '+source
     if op in ('ai', 'channel'):
         if value not in ('on','off'):
             raise AssistantError('AI 开关只接受 on 或 off。')

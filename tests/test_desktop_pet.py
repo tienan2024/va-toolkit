@@ -40,9 +40,9 @@ class PetTests(unittest.TestCase):
         save_preferences(petEnabled=False, petPosition=QPoint(-6000, 6000), motion=False)
         w.start_pet()
         self.assertIsNone(w.pet)
-        w.script.assistant.pet_button.click()
+        w.open_pet()
         p = w.pet
-        self.assertTrue(p.isWindow() and p.parent() is None and p.panel.isVisible())
+        self.assertTrue(p.isWindow() and p.parent() is w and p.panel.isVisible())
         self.assertFalse(p.timer.isActive())
         self.assertTrue(p.art.hasAlphaChannel())
         self.assertEqual(p.art.toImage().pixelColor(0,0).alpha(), 0)
@@ -68,7 +68,14 @@ class PetTests(unittest.TestCase):
         w = self.w
         w.start_pet()
         p = w.pet
+        w.move(w.pos()+QPoint(50, 30))
+        self.app.processEvents()
+        self.assertTrue(p.screen_area().contains(p.geometry()))
         w.showMinimized()
+        self.app.processEvents()
+        self.assertFalse(p.isVisible())
+        w.showNormal()
+        self.app.processEvents()
         p.open_dialog()
         b, a = p.panel, w.script.assistant
         b.edit.setPlainText('将胶滴归到接头')
@@ -84,7 +91,7 @@ class PetTests(unittest.TestCase):
             b.primary.click()
             b.collapse.click()
             try:
-                self.assertTrue(w.isMinimized() and p.isVisible() and not b.isVisible())
+                self.assertTrue(not w.isMinimized() and p.isVisible() and not b.isVisible())
                 self.assertTrue(a.job and not a.job.cancel.is_set())
                 self.assertTrue(p.badge()[0])
                 self.assertFalse(w.close())
@@ -101,7 +108,8 @@ class PetTests(unittest.TestCase):
         b.primary.click()
         self.assertFalse(w.isMinimized() or b.isVisible())
         self.assertIs(w.pages.currentWidget(), w.script)
-        self.assertIs(w.script.tabs.currentWidget(), a)
+        self.assertEqual(w.script.tabs.indexOf(a), -1)
+        self.assertTrue(a.isVisible())
         self.assertEqual(original, w.script.form_state())
         self.assertTrue(w.close())
         self.assertFalse(p.isVisible() or p.panel.isVisible())

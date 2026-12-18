@@ -51,7 +51,7 @@ def _draw_focus_table(rows, paper, construct, note):
         note(letter, float(x-.0009), float(y), .003)
 
 
-def apply_installation_marks(doc, view, diagram, models, station_to_sw, denominator, *, focus_table=True):
+def apply_installation_marks(doc, view, diagram, models, station_to_sw, denominator, *, focus_table=False):
     from win32com.client import VARIANT, dynamic
     import pythoncom
     from station_export import StationExportError, _note, _read
@@ -104,6 +104,26 @@ def apply_installation_marks(doc, view, diagram, models, station_to_sw, denomina
             degrees = math.degrees(expected)
             precision = 0 if math.isclose(degrees, round(degrees), abs_tol=1e-5) else 2
         result.SetPrecision3(precision, -1, -1, -1)
+
+    # The slot sweeps an annulus about the actual guide axis. Dimension only
+    # the lowest pair, as the four CV1 supports share the same slot profile.
+    from station_installation import drilling_rings
+    rings = sorted(drilling_rings(diagram), key=lambda r: r[0][2])
+    for index, (pivot, near, far) in enumerate(rings):
+        center = paper(pivot)
+        for radius, side in ((near, 1), (far, -1)):
+            sketch.AddToDB = True
+            try:
+                circle = sketch.CreateCircleByRadius(float(center[0]*denominator),
+                                                     float(center[1]*denominator), 0., radius/1000.)
+                if not circle:
+                    raise StationExportError('无法创建底座槽孔的孔心范围圆。')
+                circle.ConstructionGeometry = True
+            finally:
+                sketch.AddToDB = False
+            if index == 0:
+                where = (float(center[0]+side*.026), float(max(.050, center[1]-.021)))
+                dimension((circle,), 'AddDiameterDimension2', where, 2 * radius / 1000.)
 
     rows = focus_rows(diagram) if focus_table else []
     dimensions, angles, notes = installation_marks(diagram, models, {row.ident for row in rows})

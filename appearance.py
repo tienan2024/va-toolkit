@@ -216,7 +216,7 @@ class AppearanceDialog(QDialog):
         guide.addWidget(change, 0, Qt.AlignmentFlag.AlignHCenter)
         self.pet_enabled = self.switch_row(guide, '显示桌面宠物',
                                           appearance_settings().value('ui/petEnabled', True, type=bool))
-        self.pet_enabled.setToolTip('主窗口最小化时仍然显示，退出工具箱后关闭。')
+        self.pet_enabled.setToolTip('宠物只能在工具箱内移动，最小化时一起隐藏。')
         replay_row = QHBoxLayout()
         self.guide_page = QComboBox()
         page_ids = {key: index for index, (key, _, _) in enumerate(TOURS)}

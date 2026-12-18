@@ -71,6 +71,10 @@ class ScriptPage(QWidget):
         # drafts: edits a module had when the user switched away without staging, restored on return.
         # baselines: what each module showed when it was loaded, staged or applied, to tell edits apart.
         self.drafts={};self.baselines={}
+        self.pending_solutions = {}
+        self.solution_digests = {}
+        self.restored_target = None
+        self.restored_from_sol = False
         root=QVBoxLayout(self);root.setContentsMargins(0,0,0,0);root.setSpacing(10)
         split=QSplitter(Qt.Orientation.Horizontal);root.addWidget(split,1)
         self.config_panel=QWidget();left=QVBoxLayout(self.config_panel);left.setContentsMargins(4,0,12,4);left.setSpacing(10)
@@ -88,7 +92,7 @@ class ScriptPage(QWidget):
         actions=QHBoxLayout()
         actions.addWidget(self.section('AI 检测模块'))
         actions.addStretch()
-        self.button('添加 AI',self.add_ai,actions)
+        self.add_ai_button=self.button('添加 AI',self.add_ai,actions)
         self.button('删除选中',self.remove_ai,actions)
         left.addLayout(actions)
         self.route_summary=QLabel()
@@ -109,7 +113,7 @@ class ScriptPage(QWidget):
         self.delete_alias_button=self.button('删除规则',lambda:self.delete_row(self.aliases),actions);actions.addStretch();left.addLayout(actions)
         left.addWidget(self.section('产品独立信号 · 0 异常 / 1 正常'))
         self.signals=self.table(['输入变量名（XXXResult）','对应 NG 类型'],adaptive=True);left.addWidget(self.signals)
-        actions=QHBoxLayout();self.button('添加信号',lambda:self.add_signal(),actions)
+        actions=QHBoxLayout();self.add_signal_button=self.button('添加信号',lambda:self.add_signal(),actions)
         self.button('删除信号',lambda:self.delete_row(self.signals),actions);actions.addStretch();left.addLayout(actions)
         self.imported=QLabel('生成代码包含两个 USER CODE 保留区。');self.imported.setWordWrap(True);self.imported.setObjectName('Subtle');left.addWidget(self.imported)
         actions=QHBoxLayout();self.button('导入用户区域',self.import_regions,actions)
@@ -124,7 +128,7 @@ class ScriptPage(QWidget):
         self.copy_button=self.button('复制脚本',self.copy_code,toolbar)
         self.stage_button=self.button('暂存',self.stage_module,toolbar)
         self.stage_button.setEnabled(False)
-        self.stage_button.setToolTip('把当前模块的配置和代码标为已暂存。切换模块时，没暂存的修改也会保留，切回时恢复；两者都只在本次运行有效。')
+        self.stage_button.setToolTip('把当前模块的配置和代码标为已暂存。切换模块时，没暂存的修改也会保留，切回时恢复；退出时可保存到本机。')
         right_layout.addLayout(toolbar)
         self.tabs=QTabWidget();right_layout.addWidget(self.tabs,1);self.code_views=[]
         for filename in ('脚本代码',):
@@ -138,7 +142,7 @@ class ScriptPage(QWidget):
         self.tabs.addTab(self.variables,'变量清单')
         from script_assistant_ui import ScriptAssistant
         self.assistant=ScriptAssistant(self)
-        self.tabs.addTab(self.assistant,self.assistant.refresh_avatar(),'脚本助手')
+        self.assistant.hide()
         split.addWidget(right);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([475,760])
         self.progress=QProgressBar();self.progress.setTextVisible(False);self.progress.setFixedHeight(5);self.progress.hide();root.addWidget(self.progress)
         self.message=QLabel('打开 SOL 并选择目标脚本模块，配置规则后点击“应用脚本到 SOL”。');self.message.setObjectName('Message');self.message.setWordWrap(True);root.addWidget(self.message)
@@ -148,6 +152,7 @@ class ScriptPage(QWidget):
         self.ngtype_text.textChanged.connect(self.changed)
         for table in (self.signals,self.aliases):table.itemChanged.connect(self.changed)
         self.load_config(default_config())
+        self.saved_form = self.form_state()
 
     @staticmethod
     def section(text):
@@ -634,7 +639,13 @@ class ScriptPage(QWidget):
         if key!=self.active_target:
             if self.active_target is None:
                 try:
-                    self.target_base=(self.read_config(),self.previous,self.ngtype_source)
+                    # A restored module belongs to its original SOL. Never seed
+                    # another module with its USER CODE or variable mappings.
+                    if self.restored_from_sol and self.form_state() == self.saved_form:
+                        self.target_base = (default_config(), None, None)
+                    else:
+                        self.target_base=(self.read_config(),self.previous,self.ngtype_source)
+                    self.restored_from_sol = False
                 except ScriptError:
                     self.target_base=(default_config(),None,None)
             else:
@@ -748,7 +759,10 @@ class ScriptPage(QWidget):
         path,_=QFileDialog.getSaveFileName(self,'保存产品配置',c['product']+'.json','JSON (*.json)')
         if path:
             try:
-                Path(path).write_text(json.dumps(c,ensure_ascii=False,indent=2),encoding='utf-8');self.notify('已保存产品配置。')
+                Path(path).write_text(json.dumps(c,ensure_ascii=False,indent=2),encoding='utf-8')
+                if self.active_target is None:
+                    self.saved_form = self.form_state()
+                self.notify('已保存产品配置。')
             except Exception as exc:self.notify('配置保存失败：'+str(exc),True)
 
     def import_regions(self):

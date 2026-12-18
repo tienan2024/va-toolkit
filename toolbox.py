@@ -18,6 +18,7 @@ from theme import STYLESHEETS
 from appearance import AppearanceDialog, saved_theme, save_preferences
 from tool_strip import ToolStrip
 from walkthrough import Walkthrough
+from work_session import NAMES, Workspace
 from styled_controls import install_shared_controls, style_control
 from diagnostic_log import setup_logging,setup_qt_logging,set_state_provider,event
 from ui_controls import unattended
@@ -186,7 +187,7 @@ class ToolboxWindow(QMainWindow):
         self.guide = Walkthrough(self)
         self.pages.currentChanged.connect(self.guide.page_changed)
         self.pet = None
-        self.script.assistant.petRequested.connect(self.open_pet)
+        self.workspace = Workspace()
 
     def start_pet(self):
         # Called only by the interactive entry point, after the main window is ready.
@@ -200,9 +201,9 @@ class ToolboxWindow(QMainWindow):
                 from desktop_pet import DesktopPet
                 self.pet = DesktopPet(self)
             self.pet.configure()
-            self.pet.show()
+            self.pet.set_available(True)
         elif self.pet is not None:
-            self.pet.hide()
+            self.pet.set_available(False)
 
     def open_pet(self):
         try:
@@ -257,7 +258,6 @@ class ToolboxWindow(QMainWindow):
             self.tools.sorting = sorting
             self.tools.motion = motion
             self.tools.set_order(order)
-            self.script.assistant.refresh_avatar()
             self.set_pet_visible(dialog.pet_enabled.isChecked())
             if key != current:
                 self.setProperty('vtTheme', key)
@@ -361,8 +361,8 @@ class ToolboxWindow(QMainWindow):
         if self.defect.has_unsaved_work():
             items.append((1,'缺陷合成：圈选的素材、生成范围或合成参数改动后还没有保存到配方，也没有批量导出。'))
         modules=self.script.unsaved_modules()
-        if modules:
-            items.append((2,f'脚本生成与测试：{modules} 个脚本模块的修改或暂存还没有应用到 SOL，它们只保存在本次运行中。'))
+        if self.workspace.script_changed(self.script):
+            items.append((2,'脚本生成与测试 · ' + (f'{modules} 个模块的规则和暂存' if modules else '当前产品规则')))
         if self.shipping.unsaved_on_close():
             items.append((4,'发货清单：当前改动尚未保存到草稿，也未导出 Excel。'))
         if self.station.has_unsaved_work():
@@ -374,13 +374,25 @@ class ToolboxWindow(QMainWindow):
         if not items or unattended():
             return True
         self.select_page(items[0][0])
-        return self.ask_close('\n'.join(text for _,text in items)+'\n\n关闭后这些内容会丢失。')
+        choice = self.ask_close('、'.join(NAMES[i] for i, _ in items))
+        if choice != 'save':
+            return bool(choice)
+        try:
+            self.workspace.save(self, [i for i, _ in items])
+        except Exception as exc:
+            QMessageBox.warning(self, '未能保存，窗口已保留', f'{exc}\n上次工作副本未被替换。')
+            return False
+        return True
 
     def ask_close(self,text):
-        box=QMessageBox(QMessageBox.Icon.Warning,f'关闭 {PRODUCT_NAME}',text,QMessageBox.StandardButton.NoButton,self)
-        close=box.addButton('仍要关闭',QMessageBox.ButtonRole.DestructiveRole)
+        box=QMessageBox(QMessageBox.Icon.Question,f'关闭 {PRODUCT_NAME}','保存本次修改吗？',QMessageBox.StandardButton.NoButton,self)
+        box.setInformativeText(text + '\n保存到本机，下次启动自动恢复。不会覆盖原文件或写入 SOL。')
+        save=box.addButton('保存并关闭',QMessageBox.ButtonRole.AcceptRole)
+        close=box.addButton('放弃本次修改',QMessageBox.ButtonRole.DestructiveRole)
         keep=box.addButton('取消',QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(keep);box.setEscapeButton(keep);box.exec()
+        box.setDefaultButton(save);box.setEscapeButton(keep);box.exec()
+        if box.clickedButton() is save:
+            return 'save'
         return box.clickedButton() is close
 
     def closeEvent(self, event):
@@ -400,7 +412,7 @@ class ToolboxWindow(QMainWindow):
                 self.defect.notify('仍在处理图片，请取消当前任务并等待结束后再关闭。',True)
             elif self.script.is_busy():
                 self.select_page(2)
-                self.script.notify('脚本助手正在工作，可在「脚本助手」中停止。' if self.script.assistant.job else
+                self.script.notify('脚本助手正在工作，可在宠物对话中停止。' if self.script.assistant.job else
                                    '脚本测试或 SOL 操作正在执行，完成后再关闭窗口。',True)
             elif self.camera.is_busy():
                 self.select_page(3)

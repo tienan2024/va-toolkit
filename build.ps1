@@ -16,6 +16,7 @@ if ((Test-Path -LiteralPath (Join-Path $vtDistFolder 'latest.json.sig')) -or
 $vtPortableFolder = Join-Path $vtDistFolder 'VAToolkit'
 $vtCadSource = Join-Path $PSScriptRoot 'assets/station-cad/cv1.vtmodels.gz'
 $vtCadParts = Join-Path $PSScriptRoot 'assets/station-cad/cv1-parts.zip'
+$vtCadStock = Join-Path $PSScriptRoot 'assets/station-cad/catalog.zip'
 $vtCadSheet = Join-Path $PSScriptRoot 'assets/station-cad/installation-a4.slddrt'
 if ($IncludeStationCad -and ((-not (Test-Path -LiteralPath $vtCadSource -PathType Leaf)) -or
                              (-not (Test-Path -LiteralPath $vtCadParts -PathType Leaf)))) {
@@ -33,6 +34,7 @@ if ($IncludeStationCad) {
     $vtCadTarget = Join-Path $vtRuntimeTarget 'assets/station-cad'
     New-Item -ItemType Directory -Path $vtCadTarget -Force | Out-Null
     Copy-Item -LiteralPath @($vtCadSource, $vtCadParts) -Destination $vtCadTarget
+    if (Test-Path -LiteralPath $vtCadStock -PathType Leaf) { Copy-Item -LiteralPath $vtCadStock -Destination $vtCadTarget }
     if (Test-Path -LiteralPath $vtCadSheet -PathType Leaf) { Copy-Item -LiteralPath $vtCadSheet -Destination $vtCadTarget }
 }
 foreach ($vtRuntimeName in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_codecvt_ids.dll')) {

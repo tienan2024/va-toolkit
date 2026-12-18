@@ -8,7 +8,7 @@ from uuid import uuid4
 from PySide6.QtCore import QMimeData, QPointF, QRectF, QSignalBlocker, QSize, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGraphicsItem, QGraphicsScene,
     QGraphicsView, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QInputDialog, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionToolButton,
@@ -574,7 +574,7 @@ class StationExportWorker(QThread):
     progress = Signal(str)
     outcome = Signal(str, str)
 
-    def __init__(self, parent, destination, diagram, bindings, *, template_scale, pdf, focus_table=True):
+    def __init__(self, parent, destination, diagram, bindings, *, template_scale, pdf, focus_table=False):
         super().__init__(parent)
         self.destination = destination
         self.diagram = diagram
@@ -696,13 +696,13 @@ class StationDiagramPage(QWidget):
         options = export_menu.addMenu('工程图选项')
         self.focus_table_action = options.addAction('光路角度和距离集中制表')
         self.focus_table_action.setCheckable(True)
-        self.focus_table_action.setChecked(True)
+        self.focus_table_action.setChecked(False)
         self.template_scale_action = options.addAction('沿用样图比例（1:20 起）')
         self.template_scale_action.setCheckable(True)
+        self.template_scale_action.setChecked(True)
         self.pdf_action = options.addAction('同时导出矢量 PDF')
         self.pdf_action.setCheckable(True)
         export_menu.addSeparator()
-        export_menu.addAction('导出底座孔位与空间图 PNG…', self.export_mount_layout)
         export_menu.addAction('导出当前画布 PNG…', self.export_file)
         export_menu.aboutToShow.connect(lambda: self.engineering_action.setEnabled(bool(self.scene.parts)))
         self.export_button.setMenu(export_menu)
@@ -962,6 +962,14 @@ class StationDiagramPage(QWidget):
         modes.addItem('当前工位', 'station')
         modes.addItem('通用零件库', 'generic')
         layout.addWidget(modes)
+        self.stock_category = QComboBox()
+        self.stock_category.addItem('通用零件', '')
+        categories = dict.fromkeys(model.category for model in self.models.values() if model.category)
+        for category in categories:
+            self.stock_category.addItem(category, category)
+        self.stock_category.hide()
+        layout.addWidget(self.stock_category)
+        self.stock_category.currentIndexChanged.connect(self.refresh_stock)
         panels = []
         for _ in range(2):
             panel = QWidget()
@@ -984,8 +992,8 @@ class StationDiagramPage(QWidget):
 
         def show_group(index):
             if index == 1 and not self.generic_palette_scroll.widget().layout().count():
-                self.fill_palette(self.generic_palette_scroll,
-                                  [(kind, info[0], make_part(kind)) for kind, info in PARTS.items()])
+                self.refresh_stock()
+            self.stock_category.setVisible(index == 1 and self.stock_category.count() > 1)
             for group_index, panel in enumerate(panels):
                 panel.setVisible(group_index == index)
             self.import_button.setVisible(index == 0)
@@ -996,6 +1004,17 @@ class StationDiagramPage(QWidget):
         self.import_button = self.button(layout, '读取 SolidWorks 部件…', self.import_native_file)
         self.palette_modes = modes
         modes.currentIndexChanged.connect(show_group)
+
+    def refresh_stock(self):
+        # Render only the chosen group, especially for long lists of light models.
+        category = self.stock_category.currentData()
+        if category:
+            entries = [(key, model.label, self.model_library.prototype(key))
+                       for key, model in self.models.items() if model.category == category]
+        else:
+            entries = [(kind, info[0], make_part(kind)) for kind, info in PARTS.items()]
+        self.fill_palette(self.generic_palette_scroll, entries)
+        self.generic_palette_scroll.verticalScrollBar().setValue(0)
 
     def fit_palette_height(self, scroll):
         # Leave room for the placed parts list even on a short display.
@@ -1796,6 +1815,23 @@ class StationDiagramPage(QWidget):
             except (OSError,DiagramError) as error:
                 self.notify(f'打开失败 · {error}',True)
 
+    def restore_local_diagram(self, diagram):
+        # External parts need their CAD bindings before the diagram can be edited.
+        sources = {p.model_id: (p.cad_file, p.kind, p.cad_config)
+                   for p in diagram.parts if p.cad_file}
+        if not sources:
+            self._set_diagram(diagram)
+            return
+        original = self.diagram()
+
+        def loaded(models):
+            if self.diagram() == original or self.confirm_replace():
+                self.register_imports(models)
+                self._set_diagram(diagram)
+                self.notify('已恢复上次的工位图。')
+
+        self.read_native_models(sources, loaded)
+
     def show_project(self, diagram, path):
         self._set_diagram(diagram, path)
         self.notify(f'已打开 {Path(path).name}')
@@ -1946,26 +1982,6 @@ class StationDiagramPage(QWidget):
             for x, label in zip(columns,values):
                 painter.drawText(QPointF(x,y+22),label)
 
-    def export_mount_layout(self):
-        from station_installation import installation_plan
-        from station_preview import save_mount_sheet
-        plan = installation_plan(self.diagram(), self.models)
-        if not plan.mounts:
-            self.notify('需要与 X/Z 墙面平行的 CV1 贴墙支架或短导轨底座，其他底座缺少槽孔尺寸。', True)
-            return
-        path, _ = QFileDialog.getSaveFileName(self, '导出底座孔位与空间图', '底座孔位图.png', 'PNG 图像 (*.png)')
-        if not path:
-            return
-        target = Path(path) if path.lower().endswith('.png') else Path(path+'.png')
-        try:
-            save_mount_sheet(plan, target)
-        except (OSError, RuntimeError, ValueError) as error:
-            self.notify(str(error), True)
-            return
-        conflicts = [m.label for m in plan.mounts if m.conflicts]
-        warning = ' · 疑似干涉 ' + '、'.join(conflicts) if conflicts else ''
-        self.notify(f'已导出 {target.name}{warning}', bool(conflicts))
-
     def export_file(self):
         path,_ = QFileDialog.getSaveFileName(self,'导出当前视图','工位示意图.png','PNG 图像 (*.png)')
         if path:
@@ -2009,9 +2025,7 @@ class StationDiagramPage(QWidget):
             self.notify(error, True)
         else:
             extra = '、PDF' if self.export_worker.pdf else ''
-            if any(Path(folder).glob('*_底座孔位图.png')):
-                extra += '、底座孔位图'
-            self.notify(f'已导出装配、工程图、DWG{extra}、标注轴测图和正视图 · {folder}')
+            self.notify(f'已导出装配、工程图、DWG{extra}、轴测图和正视图 · {folder}')
 
     def _engineering_finished(self):
         self.export_worker = None

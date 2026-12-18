@@ -13,6 +13,7 @@ from engine import (Asset, Settings, SynthesisError, VERSION, MAX_RECIPE_BYTES,
                     SCHEMA, generation_counts, sample_output_paths, settings_payload)
 
 POOL_SCHEMA = 'vt-defect-pool/1'
+DRAFT_SCHEMA = 'va-defect-draft/1'
 MAX_POOL_ENTRIES = 200
 MATCH_POLICY = 'same_mode_roi_fit_seeded'
 
@@ -89,11 +90,15 @@ def choose_sample(base, entries, settings, seed, cancelled=None):
     raise SynthesisError("当前 OK 未匹配到可合成素材。\n" + "\n".join(reasons[:5]) + more)
 
 
-def save_pool_recipe(path, entries, settings, ok_paths, pending_ng_paths=()):
+def save_pool_recipe(path, entries, settings, ok_paths, pending_ng_paths=(), *, workspace=False):
     settings.validate()
-    validate_entries(entries)
-    pending=pending_records(pending_ng_paths,entries)
-    data={'schema':POOL_SCHEMA,'tool_version':VERSION,'matching_policy':MATCH_POLICY,
+    pending = pending_records(pending_ng_paths, entries)
+    # A user can draw the target area before extracting a single source defect.
+    # Such a session must never be accepted as an executable batch recipe.
+    draft = workspace and not entries and bool(pending)
+    if not draft:
+        validate_entries(entries)
+    data={'schema':DRAFT_SCHEMA if draft else POOL_SCHEMA,'tool_version':VERSION,'matching_policy':MATCH_POLICY,
           'settings':settings_payload(settings),'ok_paths':[str(p) for p in ok_paths],
           'pending_ng':pending,
           'entries':[{'id':e.entry_id,'name':e.name,'roi':list(e.roi),'asset':asset_dict(e.asset),
@@ -102,7 +107,7 @@ def save_pool_recipe(path, entries, settings, ok_paths, pending_ng_paths=()):
     write_recipe_bytes(path, encoded)
 
 
-def load_pool_recipe(path):
+def load_pool_recipe(path, *, workspace=False):
     path=Path(path)
     if path.stat().st_size>MAX_RECIPE_BYTES:
         raise SynthesisError('配方文件过大。')
@@ -111,18 +116,23 @@ def load_pool_recipe(path):
         asset,settings,paths=load_recipe(path)
         name=Path(asset.provenance.get('source_ng','')).name or '旧配方素材'
         return [PoolEntry('legacy-0',name,asset,tuple(settings.roi),tuple(tuple(r) for r in settings.rois))],settings,paths,[]
-    if data.get('schema')!=POOL_SCHEMA or data.get('matching_policy')!=MATCH_POLICY:
+    draft = workspace and data.get('schema') == DRAFT_SCHEMA
+    if (not draft and data.get('schema') != POOL_SCHEMA) or data.get('matching_policy') != MATCH_POLICY:
         raise SynthesisError('不支持的素材池配方或匹配策略。')
     raw=data.get('entries')
-    if not isinstance(raw,list) or not 1<=len(raw)<=MAX_POOL_ENTRIES:
+    minimum, maximum = (0, 0) if draft else (1, MAX_POOL_ENTRIES)
+    if not isinstance(raw, list) or not minimum <= len(raw) <= maximum:
         raise SynthesisError('素材池条目数量无效。')
     settings=Settings(**data['settings']);settings.validate()
     paths=data.get('ok_paths',[])
     if not isinstance(paths,list) or not all(isinstance(p,str) for p in paths):
         raise SynthesisError('配方图像路径列表无效。')
     entries=[PoolEntry(e['id'],e['name'],asset_from_dict(e['asset']),tuple(e['roi']),tuple(tuple(r) for r in e.get('rois',()))) for e in raw]
-    validate_entries(entries)
+    if not draft:
+        validate_entries(entries)
     pending=pending_records(data.get('pending_ng',[]),entries)
+    if draft and not pending:
+        raise SynthesisError('缺陷草稿没有待圈选的 NG 图。')
     return entries,settings,paths,pending
 
 

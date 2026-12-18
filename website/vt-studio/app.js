@@ -101,7 +101,7 @@ if('IntersectionObserver' in window)new IntersectionObserver(([e])=>{inView=e.is
 try{initMotion();}catch{document.querySelectorAll('[data-reveal]').forEach(e=>e.removeAttribute('data-reveal'));document.querySelectorAll('[data-replay-intro]').forEach(e=>e.hidden=true);}
 
 const tools={
- station:{code:'STATION',title:'布置工位，先看安装空间。',detail:'调整相机与光源的角度、距离和位置，检查光轴与焦点，再导出安装图。',meta:['支持工位示意图导出','原生工程图需要 SolidWorks'],illustration:'station',tag:'STATION LAYOUT',graphic:'相机 / 光源 / 料面'},
+ station:{code:'STATION',title:'布置工位，先看安装空间。',detail:'调整相机与光源的角度、距离和位置，检查光轴与焦点，再导出安装图。',meta:['系统设置中可凭下载码安装工位模型库','原生工程图需要 SolidWorks'],illustration:'station',tag:'STATION LAYOUT',graphic:'相机 / 光源 / 料面'},
  camera:{code:'CAMERA',title:'算清视野，再改相机。',detail:'面阵看视野和 ROI；线扫按材料尺寸和触发参数规划取图。读写设备前可先对比当前参数。',meta:['离线计算不需要 MVS','连接相机需要本机 MVS'],img:'camera.png',alt:'VA Toolkit 相机参数界面'},
  image:{code:'ORIGIN',title:'固定原点，不拉伸图片。',detail:'批量裁边或补边，保持左上角像素对齐；需要时随图保留 XML 标注。',meta:['原图只读','按批次输出文件'],illustration:'image',tag:'CROP OR PAD',graphic:'左上角原点固定'},
  defect:{code:'SYNTHESIS',title:'有缺陷素材，就能扩充样图。',detail:'从 NG 图圈出缺陷区域，将缺陷迁移到合格底图，检查掩膜和边缘，再批量生成训练补充图。',meta:['支持灰度与 RGB','合成图不是实拍'],img:'defect.png',alt:'VA Toolkit 缺陷合成界面'},

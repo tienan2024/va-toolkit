@@ -230,6 +230,7 @@ class AppearanceDialog(QDialog):
         guide.addLayout(replay_row)
 
         updates = self.section(layout)
+        updates.setSpacing(8)
         row = QHBoxLayout()
         updates.addLayout(row)
         row.addWidget(self.label(f'{PRODUCT_NAME}   {VERSION}', 'Version'))
@@ -256,6 +257,14 @@ class AppearanceDialog(QDialog):
         updates.addWidget(self.download_meter)
         self.updates.changed.connect(self.refresh_update)
         self.refresh_update()
+
+        from model_library_ui import LibraryPanel
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet('background: #e4e9f0; border: none;')
+        updates.addWidget(divider)
+        self.library_panel = LibraryPanel(parent.model_updates, self)
+        updates.addWidget(self.library_panel)
 
         actions = QHBoxLayout()
         intro = QPushButton('项目介绍 ↗')

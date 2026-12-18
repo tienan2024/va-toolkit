@@ -688,7 +688,9 @@ class StationDiagramPage(QWidget):
         sample_label = '载入 CV1' if self.model_library else '载入示例'
         for label, handler in (('新建',self.new), (sample_label,self.load_sample),
                                ('打开…',self.open_file), ('保存…',self.save_file)):
-            self.button(files,label,handler)
+            button = self.button(files, label, handler)
+            if label == sample_label:
+                self.sample_button = button
         self.export_button = QPushButton('导出…')
         self.export_button.setObjectName('Primary')
         export_menu = QMenu(self.export_button)
@@ -963,10 +965,7 @@ class StationDiagramPage(QWidget):
         modes.addItem('通用零件库', 'generic')
         layout.addWidget(modes)
         self.stock_category = QComboBox()
-        self.stock_category.addItem('通用零件', '')
-        categories = dict.fromkeys(model.category for model in self.models.values() if model.category)
-        for category in categories:
-            self.stock_category.addItem(category, category)
+        self._stock_categories()
         self.stock_category.hide()
         layout.addWidget(self.stock_category)
         self.stock_category.currentIndexChanged.connect(self.refresh_stock)
@@ -1004,6 +1003,49 @@ class StationDiagramPage(QWidget):
         self.import_button = self.button(layout, '读取 SolidWorks 部件…', self.import_native_file)
         self.palette_modes = modes
         modes.currentIndexChanged.connect(show_group)
+
+    def _stock_categories(self):
+        previous = self.stock_category.currentData()
+        with QSignalBlocker(self.stock_category):
+            self.stock_category.clear()
+            self.stock_category.addItem('通用零件', '')
+            categories = dict.fromkeys(model.category for model in self.models.values() if model.category)
+            for category in categories:
+                self.stock_category.addItem(category, category)
+            if previous:
+                self.stock_category.setCurrentIndex(max(0, self.stock_category.findData(previous)))
+
+    def activate_library(self, source):
+        # Never replace a drawing with the CV1 sample or mix two versions during export.
+        from station_cad import library_at, use_source
+        if self.is_busy() or self.scene.dragging_part:
+            return False
+        library = library_at(source.folder)
+        if library is None:
+            return False
+        external = {key: model for key, model in self.models.items()
+                    if not self.model_library or key not in self.model_library.models}
+        models = {**library.models, **external}
+        diagram = self.diagram()
+        check_models(diagram, models)
+        check_mates(diagram, models)
+        use_source(source)
+        self.model_library = library
+        self.models = self.scene.models = models
+        for item in self.scene.parts.values():
+            if item.part.model_id in library.models:
+                item.prepareGeometryChange()
+                item.model = models[item.part.model_id]
+                item.raster = None
+                item.set_part(item.part)
+        self.scene.frame_key = None
+        self.scene.invalidate()
+        self.sample_button.setText('载入 CV1')
+        self._stock_categories()
+        self.stock_category.setVisible(self.palette_modes.currentIndex() == 1 and self.stock_category.count() > 1)
+        self.refresh_stock()
+        self.refresh_station_palette()
+        return True
 
     def refresh_stock(self):
         # Render only the chosen group, especially for long lists of light models.

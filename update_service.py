@@ -134,7 +134,7 @@ def _asset_url(asset):
     return url
 
 
-def _verify_manifest(raw, signature):
+def verify_signature(raw, signature):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -144,6 +144,10 @@ def _verify_manifest(raw, signature):
         Ed25519PublicKey.from_public_bytes(RELEASE_PUBLIC_KEY).verify(signature, raw)
     except InvalidSignature as exc:
         raise UpdateError('发布签名验证失败，已停止安装。') from exc
+
+
+def _verify_manifest(raw, signature):
+    verify_signature(raw, signature)
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get('schema') != MIRROR_SCHEMA:
         raise UpdateError('签名后的版本清单格式无效。')

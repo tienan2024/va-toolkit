@@ -34,6 +34,7 @@ class ProbeWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.updates = UpdateController(self)
+        self.model_updates = SimpleNamespace(transferring=False)
         self.station = SimpleNamespace(is_busy=Mock(return_value=False), notify=Mock())
         for name in ('converter', 'defect', 'script', 'camera', 'annotation'):
             setattr(self, name, SimpleNamespace(is_busy=Mock(return_value=False)))
@@ -66,6 +67,11 @@ def test_restart_after_install_respects_guards_and_launch_failure(monkeypatch):
     update._drain()
     assert update.can_restart()
     start.assert_not_called()
+    window.model_updates.transferring = True
+    update.restart()
+    start.assert_not_called()
+    assert window.isVisible() and not window.close()
+    window.model_updates.transferring = False
     window.station.is_busy.return_value = True
     update.restart()
     start.assert_not_called()

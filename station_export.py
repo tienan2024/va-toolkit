@@ -11,8 +11,8 @@ from PIL import Image
 
 from station_diagram import MAX_SIZE, rotate_point, validate_diagram
 
-NATIVE_LIBRARY = Path(__file__).resolve().parent / 'assets/station-cad/cv1-parts.zip'
-SHEET_FORMAT = NATIVE_LIBRARY.with_name('installation-a4.slddrt')
+from station_cad import active_source
+
 # SolidWorks front view uses X to the right and Y up. Its Z faces the viewer.
 STATION_TO_SW = np.array(((1, 0, 0), (0, 0, -1), (0, 1, 0)), dtype=float)
 IDENTITY = np.eye(3)
@@ -212,17 +212,17 @@ def _relink(sw, graph):
 def _library_models(sw, folder, model_ids):
     if not model_ids:
         return {}
-    from station_cad import EXTRA_LIBRARY
+    resources = active_source().folder
     extra = {ident for ident in model_ids if ident.startswith('extra.')}
-    return {**_unpack_library(sw, folder, model_ids - extra, NATIVE_LIBRARY),
-            **_unpack_library(sw, folder, extra, EXTRA_LIBRARY)}
+    return {**_unpack_library(sw, folder, model_ids - extra, resources / 'cv1-parts.zip'),
+            **_unpack_library(sw, folder, extra, resources / 'catalog.zip')}
 
 
 def _unpack_library(sw, folder, model_ids, source):
     if not model_ids:
         return {}
     if not source.is_file():
-        raise StationExportError('缺少工位原生零件库，请解压包含 CV1 零件库的完整版本。')
+        raise StationExportError('缺少工位原生零件库，请在「系统设置 → 工位模型库」中下载或更新。')
     with ZipFile(source) as archive:
         spec = json.loads(archive.read('parts.json'))
         records = {key: spec['models'][key] for key in model_ids if key in spec['models']}
@@ -393,9 +393,10 @@ def _drawing(sw, diagram, model, assembly, path, created, aisle_view, *, templat
     sheet = _read(doc, 'GetCurrentSheet')
     name = _read(sheet, 'GetName')
     # Use the user's A4 sheet format only. Views and dimensions are created from the new assembly.
-    use_format = SHEET_FORMAT.is_file()
+    sheet_format = active_source().folder / 'installation-a4.slddrt'
+    use_format = sheet_format.is_file()
     if not doc.SetupSheet6(name, 6, 12 if use_format else 13, 1., 20., False,
-                           str(SHEET_FORMAT) if use_format else '', .297, .210, '', True,
+                           str(sheet_format) if use_format else '', .297, .210, '', True,
                            0., 0., 0., 0., 0, 0):
         raise StationExportError('无法设置 A4 横向安装图纸。')
     sheet = _read(doc, 'GetCurrentSheet')

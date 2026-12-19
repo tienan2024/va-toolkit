@@ -20,7 +20,7 @@ if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ne $ManifestHa
     throw 'The release manifest changed. Re-verify the build before publishing.'
 }
 $meta = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json
-$current = & $python -X utf8 -B -c 'from engine import VERSION; print(VERSION)'
+$current = & $python -X utf8 -B -c "import sys; sys.path.insert(0, 'src'); from engine import VERSION; print(VERSION)"
 if ($LASTEXITCODE -ne 0 -or $current -ne $Version -or $meta.version -ne $Version -or
     $meta.filename -cne "VTStudioToolbox-$Version-windows-x64.zip" -or
     $meta.portable.filename -cne "VAToolkit-$Version-windows-x64.zip") {
@@ -40,7 +40,7 @@ if ($report.tool_version -ne $Version -or $report.product_name -cne 'VA Toolkit'
     throw 'Public smoke test is missing or invalid.'
 }
 $html = Get-Content -LiteralPath 'website/vt-studio/index.html' -Raw -Encoding utf8
-$base = & $python -X utf8 -B -c 'from update_service import DEFAULT_MIRROR; print(DEFAULT_MIRROR)'
+$base = & $python -X utf8 -B -c "import sys; sys.path.insert(0, 'src'); from update_service import DEFAULT_MIRROR; print(DEFAULT_MIRROR)"
 $link = 'href="' + "$base/$Version/$($meta.portable.filename)" + '"'
 if ($LASTEXITCODE -ne 0 -or [regex]::Matches($html,[regex]::Escape($link)).Count -ne 2) {
     throw 'Check both website download buttons.'

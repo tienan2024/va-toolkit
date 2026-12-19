@@ -1,5 +1,6 @@
 """Entry point with a packaged-app diagnostic that survives native import errors."""
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import sys
 
 
@@ -617,7 +618,7 @@ def verify_package(report_path):
                     or not panel.module.property('vtStaged') or before!=sol_path.read_bytes()):
                 raise RuntimeError('Frozen SOL classification import or staging failed')
             report['script_sol_stage']=True
-            bridge=Path(__file__).resolve().parent/'vm_bridge/SolScriptHost.cs'
+            bridge=RESOURCE_ROOT / 'vm_bridge/SolScriptHost.cs'
             if not bridge.is_file() or not hasattr(panel,'write_button'):raise RuntimeError('SOL SDK adapter or apply control missing')
             report['sol_apply_adapter_available']=True
             toolbox.select_page(3);camera_page=toolbox.camera
@@ -782,7 +783,7 @@ def verify_package(report_path):
                 raise RuntimeError('Frozen camera optical estimate failed')
             report.update(camera_simple_default=True,camera_optical_estimate=True)
             for asset in ('chevron-down.svg','plus.svg','minus.svg'):
-                if QtGui.QIcon(str(Path(__file__).resolve().parent/'assets'/asset)).pixmap(16,16).isNull():
+                if QtGui.QIcon(str(RESOURCE_ROOT / 'assets'/asset)).pixmap(16,16).isNull():
                     raise RuntimeError('Frozen camera control icon missing: '+asset)
             combo=camera_page.camera_type;combo.showPopup();app.processEvents()
             if not combo.view().isVisible():raise RuntimeError('Frozen styled camera dropdown did not open')

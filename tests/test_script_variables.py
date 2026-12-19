@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT));sys.path.insert(0,str(ROOT/'tests'))
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT / 'src'));sys.path.insert(0,str(ROOT/'tests'))
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from script_generator import default_config,generate_sources,validate_config,run_cases,run_regression,ScriptError,variable_rows

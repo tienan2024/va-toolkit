@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt,QAbstractAnimation
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QLabel,QScrollArea
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT / 'src'))
 from app import AdaptiveImageList
 from toolbox import ToolboxWindow
 

@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from engine import (Asset, Settings, SynthesisError, asset_dict, asset_from_dict,
                     extract_asset, generate_batch, load_image, load_recipe,
                     save_recipe, synthesize)

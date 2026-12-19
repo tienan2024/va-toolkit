@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image,ImageDraw
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT / 'src'))
 from engine import extract_asset,Settings,save_recipe
 
 
@@ -31,7 +31,7 @@ class CLITests(unittest.TestCase):
 
     def run_cli(self,*args,code=0):
         portable=os.environ.get('VT_TOOLBOX_CLI_BINARY')
-        prefix=[portable] if portable else [sys.executable,'-X','utf8',str(ROOT/'cli.py')]
+        prefix=[portable] if portable else [sys.executable,'-X','utf8',str(ROOT/'src'/'cli.py')]
         result=subprocess.run([*prefix,*map(str,args)],
             capture_output=True,text=True,encoding='utf-8',timeout=30,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)

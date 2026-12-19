@@ -2,7 +2,7 @@ from pathlib import Path
 import sys
 import unittest
 from PySide6.QtWidgets import QApplication
-ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT / 'src'))
 from code_preview import CSharpPreview,COLORS
 
 

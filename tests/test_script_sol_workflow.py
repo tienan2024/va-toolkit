@@ -1,7 +1,7 @@
 import sys,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import patch
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]));sys.path.insert(0,str(Path(__file__).resolve().parent))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'));sys.path.insert(0,str(Path(__file__).resolve().parent))
 from PySide6.QtWidgets import QApplication
 from toolbox import ToolboxWindow
 from test_sol_reader import fixture

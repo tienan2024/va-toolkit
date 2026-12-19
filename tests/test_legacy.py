@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from legacy_bridge import ConversionSettings, convert_batch, scan_images, preview_conversion, engine_path
 from engine import SynthesisError
 from vt_xml import ROOT_TYPE

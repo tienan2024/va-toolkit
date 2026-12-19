@@ -5,18 +5,18 @@
 <p align="center">
   <a href="https://github.com/tienan2024/va-toolkit/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/tienan2024/va-toolkit?label=VA%20Toolkit&amp;color=ed712f"></a>
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2479bc">
-  <a href="requirements.txt"><img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3976a4"></a>
-  <a href="requirements.txt"><img alt="Qt for Python · PySide6" src="https://img.shields.io/badge/Qt-PySide6-008774"></a>
+  <a href="packaging/requirements.txt"><img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3976a4"></a>
+  <a href="packaging/requirements.txt"><img alt="Qt for Python · PySide6" src="https://img.shields.io/badge/Qt-PySide6-008774"></a>
 </p>
 
 <p align="center">
   <strong>面向机器视觉工程师的 Windows 桌面工具箱</strong><br>
   <a href="https://8.136.193.85:8443/s/787wkdv6/">项目官网</a> ·
   <a href="https://github.com/tienan2024/va-toolkit/releases/latest">下载便携版</a> ·
-  <a href="使用说明.md">使用手册</a> ·
+  <a href="docs/使用说明.md">使用手册</a> ·
   <a href="docs/00-索引.md">技术文档</a> ·
   <a href="https://github.com/tienan2024/va-toolkit/issues">问题反馈</a> ·
-  <a href="README.en.md">English</a>
+  <a href="docs/README.en.md">English</a>
 </p>
 
 **VA Toolkit**（原 VT STUDIO）把七个常用工具放进同一个窗口。设计工位时，先算视野，再摆相机和光源。现场调试时，核对相机参数和 NG 判定。设备发货前，按工位连接关系检查配件并生成清单。
@@ -51,7 +51,7 @@
 
 以上为演示样本。训练时建议保留独立的真实现场图做验证，避免同一张底图及其衍生图跨训练集和验证集。
 
-- **[尺寸与原点](使用说明.md#尺寸与原点)** 批量补边或裁切，保留原文件名，同步 VT 标注路径和索引。确认正常的结果可以直接送入缺陷合成。
+- **[尺寸与原点](docs/使用说明.md#尺寸与原点)** 批量补边或裁切，保留原文件名，同步 VT 标注路径和索引。确认正常的结果可以直接送入缺陷合成。
 - **[平板标注](docs/19-平板标注.md)** 用 Android 平板和笔操作 Windows 标注界面。spacedesk 提供画面，标注助手通过 USB 传递笔迹和快捷键。
 
 ## 🤖 脚本助手与自动化
@@ -82,11 +82,11 @@
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.\.venv\Scripts\python.exe app.py
+.\.venv\Scripts\python.exe -m pip install -r packaging/requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+.\.venv\Scripts\python.exe src/app.py
 ```
 
-[开发与打包](使用说明.md#开发与打包) · [数据格式](docs/01-实现与数据格式.md) · [验证记录](docs/02-验证记录.md)
+[开发与打包](docs/使用说明.md#开发与打包) · [数据格式](docs/01-实现与数据格式.md) · [验证记录](docs/02-验证记录.md)
 
 </details>
 

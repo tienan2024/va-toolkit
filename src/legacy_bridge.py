@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import queue
 import subprocess
 import threading
@@ -66,7 +67,7 @@ def scan_images(folder: str, recursive: bool = True) -> list[Path]:
 
 
 def engine_path() -> Path:
-    path = Path(__file__).with_name('legacy')/'vt-engine.exe'
+    path = RESOURCE_ROOT / 'legacy'/'vt-engine.exe'
     if not path.is_file():
         raise SynthesisError('缺少原尺寸转换核心，请保留完整工具箱文件夹。')
     if hashlib.sha256(path.read_bytes()).hexdigest() != ENGINE_SHA256:

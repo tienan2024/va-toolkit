@@ -11,7 +11,7 @@ from uuid import uuid4
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'src'))
 from engine import VERSION
 from first_launch import INTRO_URL
 from update_service import (DEFAULT_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, _get, _read,

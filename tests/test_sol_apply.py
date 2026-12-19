@@ -8,7 +8,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 
-ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT / 'src'))
 from script_generator import default_config,variable_rows,generate_sources
 from sol_apply import plan_application,replace_native_record,verify_saved,verify_archive_payloads,SolApplyError
 from sol_reader import frame_records

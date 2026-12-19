@@ -4,7 +4,7 @@ from time import monotonic
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from camera_model import CameraSettings,CameraError,calculate,config_dict,settings_from_dict,node_id
 from camera_sdk import Camera
 from camera_transaction import compare,apply_comparison,CameraWriteError,read_output_sources

@@ -7,6 +7,7 @@ from functools import partial
 import math
 import os
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import random
 import re
 import shutil
@@ -23,7 +24,7 @@ from annotation_link import PACKAGE, PROBLEMS, TabletLink, usb_devices  # noqa: 
 from annotation_receiver import AnnotationReceiver
 
 
-BRIDGE = Path(__file__).resolve().with_name('annotation_bridge')
+BRIDGE = RESOURCE_ROOT / 'annotation_bridge'
 APK = 'XiaomiPenBridge.apk'
 APK_VERSION = '0.8.1'
 APK_VERSION_CODE = 15

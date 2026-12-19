@@ -1,6 +1,6 @@
 """Desktop companion for the script workspace. No second model session or SOL writer."""
 import math
-from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import time
 
 import numpy as np
@@ -23,7 +23,7 @@ def portrait(path):
     if not art.isNull():
         return art.scaled(680, 850, Qt.AspectRatioMode.KeepAspectRatio,
                           Qt.TransformationMode.SmoothTransformation)
-    art = QPixmap(str(Path(__file__).with_name('assets') / 'guide.png'))
+    art = QPixmap(str(RESOURCE_ROOT / 'assets' / 'guide.png'))
     if art.isNull() or art.hasAlphaChannel():
         return art
     # White clothes must stay opaque. Qt floods inward from the corners of

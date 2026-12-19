@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, replace
 import math
 import os
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import sys
 import uuid
 
@@ -518,7 +519,7 @@ class MainWindow(QMainWindow):
             self.setStyleSheet(STYLE)
         if embedded:
             self.statusBar().hide()
-        icon_path = Path(__file__).with_name("app.ico")
+        icon_path = RESOURCE_ROOT / 'assets' / 'app.ico'
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
 
@@ -1944,7 +1945,7 @@ def main():
         from ctypes import windll
         windll.shell32.SetCurrentProcessExplicitAppUserModelID('LocalVisionTools.VAToolkit')
     app = QApplication(sys.argv[:1])
-    icon = Path(__file__).with_name('app.ico')
+    icon = RESOURCE_ROOT / 'assets' / 'app.ico'
     if icon.is_file():
         app.setWindowIcon(QIcon(str(icon)))
     app.setApplicationName("VAToolkit")

@@ -1,6 +1,6 @@
 import sys,unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from PySide6.QtCore import QObject,QEvent
 from PySide6.QtWidgets import QApplication,QWidget
 from PySide6.QtTest import QTest

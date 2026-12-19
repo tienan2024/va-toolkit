@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 class CameraCLITests(unittest.TestCase):
     def cli(self,*args,code=0):
-        binary=os.environ.get('VT_TOOLBOX_CLI_BINARY');prefix=[binary] if binary else [sys.executable,'-X','utf8',str(ROOT/'cli.py')]
+        binary=os.environ.get('VT_TOOLBOX_CLI_BINARY');prefix=[binary] if binary else [sys.executable,'-X','utf8',str(ROOT/'src'/'cli.py')]
         result=subprocess.run(prefix+list(map(str,args)),capture_output=True,encoding='utf-8',timeout=35,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
         self.assertEqual(result.returncode,code,result.stdout+result.stderr);return json.loads(result.stdout)

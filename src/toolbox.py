@@ -1,5 +1,5 @@
 """Unified toolkit and its optional, separately floating desktop companion."""
-from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 
 from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor
@@ -94,7 +94,7 @@ class ToolboxWindow(QMainWindow):
         self.setProperty('vtTheme', key)
         self.setStyleSheet(STYLESHEETS[key])
         self.shared_controls=install_shared_controls(self)
-        icon = Path(__file__).with_name('app.ico')
+        icon = RESOURCE_ROOT / 'assets' / 'app.ico'
         if icon.exists():
             self.setWindowIcon(QIcon(str(icon)))
         central = QWidget()

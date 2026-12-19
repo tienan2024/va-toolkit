@@ -1,6 +1,6 @@
 import struct,sys,tempfile,unittest,zipfile
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from sol_apply import preserve_archive_container,verify_archive_payloads,SolApplyError
 
 

@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image,ImageDraw
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT / 'src'))
 from engine import Asset,Settings,generate_batch
 from pool import PoolEntry,generate_pool_batch
 from vt_xml import ROOT_TYPE,RECT_TYPE,POLYGON_TYPE,POINT_TYPE,PROFILE,write_vt_xml,mask_polygons

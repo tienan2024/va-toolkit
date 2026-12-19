@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'src'))
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from script_generator import (compiler_path, default_config, detect_ai_sources, generate_sources,

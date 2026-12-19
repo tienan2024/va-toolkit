@@ -9,10 +9,10 @@ if not system_icu.is_file():
     raise RuntimeError('This portable build requires Windows system ICU (Windows 10/11).')
 
 a = Analysis(
-    [str(project / 'launcher.py')],
-    pathex=[str(project)],
+    [str(project / 'src' / 'launcher.py')],
+    pathex=[str(project / 'src')],
     binaries=[],
-    datas=[(str(project / 'app.ico'), '.'), (str(project / 'legacy' / 'vt-engine.exe'), 'legacy'),
+    datas=[(str(project / 'assets' / 'app.ico'), 'assets'), (str(project / 'legacy' / 'vt-engine.exe'), 'legacy'),
            (str(project / 'legacy' / 'README.md'), 'legacy'),
            (str(project / 'legacy' / 'provenance.json'), 'legacy'),
            (str(project / 'assets' / 'check.svg'), 'assets'),
@@ -48,8 +48,8 @@ a.binaries = [entry for entry in a.binaries
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='VAToolkit',
           debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
-          console=False, icon=str(project / 'app.ico'))
+          console=False, icon=str(project / 'assets' / 'app.ico'))
 cli_exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='VAToolkitCLI',
               debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
-              console=True, icon=str(project / 'app.ico'))
+              console=True, icon=str(project / 'assets' / 'app.ico'))
 coll = COLLECT(exe, cli_exe, a.binaries, a.datas, strip=False, upx=False, name='VAToolkit')

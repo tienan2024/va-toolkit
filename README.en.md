@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/tienan2024/vt-studio-toolbox/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/tienan2024/vt-studio-toolbox?label=VA%20Toolkit&amp;color=ed712f"></a>
+  <a href="https://github.com/tienan2024/va-toolkit/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/tienan2024/va-toolkit?label=VA%20Toolkit&amp;color=ed712f"></a>
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2479bc">
   <a href="requirements.txt"><img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3976a4"></a>
   <a href="requirements.txt"><img alt="Qt for Python · PySide6" src="https://img.shields.io/badge/Qt-PySide6-008774"></a>
@@ -12,9 +12,9 @@
 <p align="center">
   <strong>A Windows desktop toolkit for machine vision engineers</strong><br>
   <a href="https://8.136.193.85:8443/s/787wkdv6/">Website</a> ·
-  <a href="https://github.com/tienan2024/vt-studio-toolbox/releases/latest">Download</a> ·
+  <a href="https://github.com/tienan2024/va-toolkit/releases/latest">Download</a> ·
   <a href="docs/00-索引.md">Documentation (Chinese)</a> ·
-  <a href="https://github.com/tienan2024/vt-studio-toolbox/issues">Issues</a> ·
+  <a href="https://github.com/tienan2024/va-toolkit/issues">Issues</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
@@ -22,7 +22,7 @@
 
 ## 🚀 Quick start
 
-1. Download the **[Windows x64 portable ZIP](https://8.136.193.85:8443/updates/vt-studio-toolbox/8.2.1/VAToolkit-8.2.1-windows-x64.zip)** or pick the file starting with `VAToolkit-` from [GitHub Releases](https://github.com/tienan2024/vt-studio-toolbox/releases/latest).
+1. Download the **[Windows x64 portable ZIP](https://8.136.193.85:8443/updates/va-toolkit/8.2.2/VAToolkit-8.2.2-windows-x64.zip)** or pick the file starting with `VAToolkit-` from [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest).
 2. Extract the entire archive and run `VAToolkit\VAToolkit.exe`. Keep the `_internal` folder alongside it. The portable build includes Python.
 3. Open **工位示意图** (station layout), select **轴测图** (isometric view) and click a light. Edit the angle or distance along its optical axis. The generic example works without a camera or SolidWorks.
 
@@ -75,4 +75,4 @@ python -m venv .venv
 
 ## 💬 Feedback and contributions
 
-[Open an issue](https://github.com/tienan2024/vt-studio-toolbox/issues) with the version, steps, expected result and observed behavior. Remove credentials, customer details, production images and model access codes before sharing. For code changes, update the relevant documentation and describe what you tested.
+[Open an issue](https://github.com/tienan2024/va-toolkit/issues) with the version, steps, expected result and observed behavior. Remove credentials, customer details, production images and model access codes before sharing. For code changes, update the relevant documentation and describe what you tested.

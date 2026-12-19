@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/tienan2024/vt-studio-toolbox/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/tienan2024/vt-studio-toolbox?label=VA%20Toolkit&amp;color=ed712f"></a>
+  <a href="https://github.com/tienan2024/va-toolkit/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/tienan2024/va-toolkit?label=VA%20Toolkit&amp;color=ed712f"></a>
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2479bc">
   <a href="requirements.txt"><img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3976a4"></a>
   <a href="requirements.txt"><img alt="Qt for Python · PySide6" src="https://img.shields.io/badge/Qt-PySide6-008774"></a>
@@ -12,10 +12,10 @@
 <p align="center">
   <strong>面向机器视觉工程师的 Windows 桌面工具箱</strong><br>
   <a href="https://8.136.193.85:8443/s/787wkdv6/">项目官网</a> ·
-  <a href="https://github.com/tienan2024/vt-studio-toolbox/releases/latest">下载便携版</a> ·
+  <a href="https://github.com/tienan2024/va-toolkit/releases/latest">下载便携版</a> ·
   <a href="使用说明.md">使用手册</a> ·
   <a href="docs/00-索引.md">技术文档</a> ·
-  <a href="https://github.com/tienan2024/vt-studio-toolbox/issues">问题反馈</a> ·
+  <a href="https://github.com/tienan2024/va-toolkit/issues">问题反馈</a> ·
   <a href="README.en.md">English</a>
 </p>
 
@@ -23,7 +23,7 @@
 
 ## 🚀 快速上手
 
-1. 下载 **[Windows x64 便携版](https://8.136.193.85:8443/updates/vt-studio-toolbox/8.2.1/VAToolkit-8.2.1-windows-x64.zip)**，也可以从 [GitHub Releases](https://github.com/tienan2024/vt-studio-toolbox/releases/latest) 选择以 `VAToolkit-` 开头的 ZIP。
+1. 下载 **[Windows x64 便携版](https://8.136.193.85:8443/updates/va-toolkit/8.2.2/VAToolkit-8.2.2-windows-x64.zip)**，也可以从 [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest) 选择以 `VAToolkit-` 开头的 ZIP。
 2. 完整解压，双击 `VAToolkit\VAToolkit.exe`。保留同目录的 `_internal`，无需另外安装 Python。
 3. 打开 **工位示意图**，切换到「轴测图」，选中一盏条光，直接点击光轴旁的角度或距离修改数值。用通用示例即可体验，无需连接相机或安装 SolidWorks。
 
@@ -92,6 +92,6 @@ python -m venv .venv
 
 ## 💬 反馈与参与
 
-欢迎在 [Issues](https://github.com/tienan2024/vt-studio-toolbox/issues) 提交问题或改进建议。请附工具箱版本、操作步骤、预期结果和实际表现。涉及设备时请注明型号和 SDK 版本，上传前请移除客户信息、生产图像、密码和下载码。
+欢迎在 [Issues](https://github.com/tienan2024/va-toolkit/issues) 提交问题或改进建议。请附工具箱版本、操作步骤、预期结果和实际表现。涉及设备时请注明型号和 SDK 版本，上传前请移除客户信息、生产图像、密码和下载码。
 
 提交代码前请查看[文档索引](docs/00-索引.md)，同步更新受影响的说明，并在 PR 中写明验证方法和未覆盖的现场条件。

@@ -1,7 +1,7 @@
 import copy,json,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]));sys.path.insert(0,str(Path(__file__).resolve().parent))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'));sys.path.insert(0,str(Path(__file__).resolve().parent))
 from camera_model import CameraSettings,node_id,config_dict
 from camera_presets import CameraPresetStore,PAGE_KEYS
 from camera_snapshot import read_snapshot,compare_presets,device_preset_metadata,DEVICE_FIELDS

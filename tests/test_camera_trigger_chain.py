@@ -2,7 +2,7 @@ import copy,sys,tempfile,unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
-sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parent)]
+sys.path[:0]=[str(Path(__file__).resolve().parents[1] / 'src'),str(Path(__file__).resolve().parent)]
 from camera_model import CameraSettings,calculate,config_dict,settings_from_dict,import_mfs_text,node_id
 from camera_presets import CameraPresetStore,PAGE_KEYS
 from camera_snapshot import read_snapshot,compare_presets

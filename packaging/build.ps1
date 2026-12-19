@@ -1,12 +1,13 @@
 ﻿param([string]$Python = "python", [string]$DistPath, [string]$WorkPath = "build", [string]$VerificationPath = "verification",
       [switch]$IncludeStationCad)
 $ErrorActionPreference = "Stop"
-Set-Location -LiteralPath $PSScriptRoot
-$vtVersion = & $Python -X utf8 -c "from engine import VERSION; print(VERSION)"
+$projectRoot = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $projectRoot
+$vtVersion = & $Python -X utf8 -c "import sys; sys.path.insert(0, 'src'); from engine import VERSION; print(VERSION)"
 if ($LASTEXITCODE -ne 0 -or $vtVersion -notmatch '^\d+\.\d+\.\d+$') { throw "无法读取工具箱的正式版本号。" }
 $vtDefaultRelease = -not $DistPath
 if ($vtDefaultRelease) { $DistPath = Join-Path 'release' $vtVersion }
-$vtDistFolder = if ([IO.Path]::IsPathRooted($DistPath)) { [IO.Path]::GetFullPath($DistPath) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $DistPath)) }
+$vtDistFolder = if ([IO.Path]::IsPathRooted($DistPath)) { [IO.Path]::GetFullPath($DistPath) } else { [IO.Path]::GetFullPath((Join-Path $projectRoot $DistPath)) }
 $vtZipName = "VAToolkit-$vtVersion-windows-x64.zip"
 $vtZipPath = Join-Path $vtDistFolder $vtZipName
 if ((Test-Path -LiteralPath (Join-Path $vtDistFolder 'latest.json.sig')) -or
@@ -14,16 +15,16 @@ if ((Test-Path -LiteralPath (Join-Path $vtDistFolder 'latest.json.sig')) -or
     throw "正式包 $vtZipName 已存在。发布新版请更新 engine.VERSION，试构建可指定 -DistPath。"
 }
 $vtPortableFolder = Join-Path $vtDistFolder 'VAToolkit'
-$vtCadSource = Join-Path $PSScriptRoot 'assets/station-cad/cv1.vtmodels.gz'
-$vtCadParts = Join-Path $PSScriptRoot 'assets/station-cad/cv1-parts.zip'
-$vtCadStock = Join-Path $PSScriptRoot 'assets/station-cad/catalog.zip'
-$vtCadSheet = Join-Path $PSScriptRoot 'assets/station-cad/installation-a4.slddrt'
+$vtCadSource = Join-Path $projectRoot 'assets/station-cad/cv1.vtmodels.gz'
+$vtCadParts = Join-Path $projectRoot 'assets/station-cad/cv1-parts.zip'
+$vtCadStock = Join-Path $projectRoot 'assets/station-cad/catalog.zip'
+$vtCadSheet = Join-Path $projectRoot 'assets/station-cad/installation-a4.slddrt'
 if ($IncludeStationCad -and ((-not (Test-Path -LiteralPath $vtCadSource -PathType Leaf)) -or
                              (-not (Test-Path -LiteralPath $vtCadParts -PathType Leaf)))) {
     throw "找不到本机 CV1 显示模型或 SolidWorks 零件库。"
 }
-& (Join-Path $PSScriptRoot 'packaging/build-annotation-host.ps1')
-& $Python -X utf8 -m PyInstaller --noconfirm --clean --distpath $vtDistFolder --workpath $WorkPath (Join-Path $PSScriptRoot 'packaging/VTStudioToolbox.spec')
+& (Join-Path $projectRoot 'packaging/build-annotation-host.ps1')
+& $Python -X utf8 -m PyInstaller --noconfirm --clean --distpath $vtDistFolder --workpath $WorkPath (Join-Path $projectRoot 'packaging/VTStudioToolbox.spec')
 if ($LASTEXITCODE -ne 0) { throw "打包失败，请查看上面的错误信息。" }
 # Qt 6.11 wheels ship newer VC runtimes than this machine's Python 3.10.
 # Keep the portable executable's runtime consistent; do not modify Windows/System32.
@@ -41,14 +42,22 @@ foreach ($vtRuntimeName in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140
     $vtRuntimeSource = Join-Path $vtQtFolder $vtRuntimeName
     if (Test-Path -LiteralPath $vtRuntimeSource) { Copy-Item -LiteralPath $vtRuntimeSource -Destination $vtRuntimeTarget -Force }
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '使用说明.md') -Destination (Join-Path $vtPortableFolder '使用说明.md')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '使用说明.md') -Destination (Join-Path $vtPortableFolder 'README.md') -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs') -Destination $vtPortableFolder -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples') -Destination $vtPortableFolder -Recurse -Force
+# The offline manual lives in the package root, one level above the numbered guides.
+$guide = Get-Content -LiteralPath (Join-Path $projectRoot 'docs/使用说明.md') -Raw -Encoding UTF8
+$offlineGuide = $guide -replace '\]\((?=\d{2}-)', '](docs/' -replace '\]\(\.\./examples/', '](examples/'
+foreach ($name in '使用说明.md', 'README.md') {
+    [IO.File]::WriteAllText((Join-Path $vtPortableFolder $name), $offlineGuide, [Text.UTF8Encoding]::new($false))
+}
+$docFolder = Join-Path $vtPortableFolder 'docs'
+New-Item -ItemType Directory -Path $docFolder -Force | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $projectRoot 'docs') -File |
+    Where-Object { $_.Name -match '^\d{2}-.*\.md$' -or $_.Name -eq '使用说明.md' } |
+    Copy-Item -Destination $docFolder -Force
+Copy-Item -LiteralPath (Join-Path $projectRoot 'examples') -Destination $vtPortableFolder -Recurse -Force
 $vtLegacyDocFolder = Join-Path $vtPortableFolder 'legacy'
 New-Item -ItemType Directory -Path $vtLegacyDocFolder -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'legacy/README.md') -Destination $vtLegacyDocFolder -Force
-$vtVerificationFolder = if ([IO.Path]::IsPathRooted($VerificationPath)) { [IO.Path]::GetFullPath($VerificationPath) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $VerificationPath)) }
+Copy-Item -LiteralPath (Join-Path $projectRoot 'legacy/README.md') -Destination $vtLegacyDocFolder -Force
+$vtVerificationFolder = if ([IO.Path]::IsPathRooted($VerificationPath)) { [IO.Path]::GetFullPath($VerificationPath) } else { [IO.Path]::GetFullPath((Join-Path $projectRoot $VerificationPath)) }
 New-Item -ItemType Directory -Path $vtVerificationFolder -Force | Out-Null
 $vtReportPath = Join-Path $vtVerificationFolder 'portable_smoke.json'
 '{"status":"pending"}' | Set-Content -LiteralPath $vtReportPath -Encoding UTF8
@@ -94,7 +103,7 @@ if (-not $vtCliInfo.ok -or -not $vtCliInfo.data.headless -or 'RGB' -notin $vtCli
 $vtCliInfoText | Set-Content -LiteralPath (Join-Path $vtVerificationFolder 'portable_cli_info.json') -Encoding UTF8
 if ($vtReport.product_name -ne 'VA Toolkit' -or $vtCliInfo.data.tool -ne 'VA Toolkit' -or
     $vtCliInfo.data.version -ne $vtVersion -or $vtReport.tool_version -ne $vtVersion) { throw "软件名称或版本不一致。" }
-& $Python -X utf8 (Join-Path $PSScriptRoot 'packaging/make-release.py') $vtDistFolder
+& $Python -X utf8 (Join-Path $projectRoot 'packaging/make-release.py') $vtDistFolder
 if ($LASTEXITCODE -ne 0) { throw "生成便携包和兼容升级包失败。" }
 Write-Output "版本压缩包：$vtZipPath"
 Write-Output "工具箱实际运行验证通过：Qt 导入、灰度/RGB 合成与掩膜、24 位 BMP、RGB 配方、VT Studio 原核心转换、模块间底图传递。"

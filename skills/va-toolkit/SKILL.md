@@ -7,7 +7,7 @@ description: 使用本机 VA Toolkit（VT STUDIO）帮助视觉工程师修改 V
 
 ## 先确定入口和对象
 
-在本文件旁读取 `entry.json`。在 PowerShell 中将下方路径替换为该文件的绝对路径，使用参数数组调用本机程序。若项目源码内没有此文件，在同仓库根目录使用 `python -X utf8 cli.py`。入口失效时从当前版本的「右键宠物 → 安装 Codex 技能」更新路径。
+在本文件旁读取 `entry.json`。在 PowerShell 中将下方路径替换为该文件的绝对路径，使用参数数组调用本机程序。若项目源码内没有此文件，在同仓库根目录使用 `python -X utf8 src/cli.py`。入口失效时从当前版本的「右键宠物 → 安装 Codex 技能」更新路径。
 
 ```powershell
 $entry = Get-Content -Raw -Encoding utf8 -LiteralPath '此技能目录/entry.json' | ConvertFrom-Json

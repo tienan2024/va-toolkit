@@ -2,7 +2,7 @@
 import copy,sys,tempfile,unittest
 from dataclasses import replace
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from PySide6.QtWidgets import QApplication
 from camera_ui import CameraPage
 from camera_model import CameraSettings,config_dict,import_mfs_text,reference_settings

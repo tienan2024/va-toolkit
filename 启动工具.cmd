@@ -343,7 +343,7 @@ if exist "release\VTStudioToolbox\VTStudioToolbox.exe" (
 )
 where pythonw >nul 2>nul
 if not errorlevel 1 (
-  start "" pythonw app.py
+  start "" pythonw src\app.py
   exit /b
 )
 echo 未找到便携程序或 Python。请使用完整便携版，或按 README 安装依赖。

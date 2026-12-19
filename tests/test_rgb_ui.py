@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT / 'src'))
 from toolbox import ToolboxWindow
 from engine import load_image, save_recipe
 from vt_xml import ROOT_TYPE

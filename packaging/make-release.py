@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'src'))
 from engine import VERSION
 from update_service import MIRROR_SCHEMA, MANIFEST_FILE, SIGNATURE_FILE, PACKAGE_ROOT, EXE, LEGACY_EXE
 

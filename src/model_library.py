@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path, PureWindowsPath
+from resource_paths import RESOURCE_ROOT
 import re
 import shutil
 from tempfile import TemporaryDirectory
@@ -15,7 +16,7 @@ from update_service import (DEFAULT_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, Updat
                             _get, _read, update_root, verify_signature, version_name, version_tuple)
 
 BASE = DEFAULT_MIRROR + '/models'
-BUNDLED = Path(__file__).resolve().parent / 'assets' / 'station-cad'
+BUNDLED = RESOURCE_ROOT / 'assets' / 'station-cad'
 FILES = ('cv1.vtmodels.gz', 'cv1-parts.zip', 'installation-a4.slddrt', 'catalog.zip')
 SCHEMA = 'va-station-library/1'
 LIMIT = 512 * 1024**2

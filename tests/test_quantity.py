@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from engine import (Asset,Settings,SynthesisError,generation_counts,generate_batch,
                     load_recipe,save_recipe)
 from pool import PoolEntry,generate_pool_batch,load_pool_recipe

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import numpy as np
 from PIL import Image
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from engine import Asset,Settings,SynthesisError,synthesize
 from pool import PoolEntry,save_pool_recipe,load_pool_recipe,choose_sample
 

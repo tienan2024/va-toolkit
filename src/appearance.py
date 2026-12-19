@@ -1,6 +1,7 @@
 """Per-user appearance preferences for the desktop toolbox."""
 import os
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -34,7 +35,7 @@ def save_preferences(**values):
 def guide_portrait(path, size):
     pixmap = QPixmap(path) if path else QPixmap()
     if pixmap.isNull():
-        pixmap = QPixmap(str(Path(__file__).with_name('assets') / 'guide.png'))
+        pixmap = QPixmap(str(RESOURCE_ROOT / 'assets' / 'guide.png'))
     # Keep the original full-length artwork on disk and frame the upper body in the dialog.
     if pixmap.height() > pixmap.width():
         pixmap = pixmap.copy(0, 0, pixmap.width(), pixmap.width())

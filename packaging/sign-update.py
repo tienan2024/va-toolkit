@@ -8,7 +8,7 @@ import sys
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from update_service import RELEASE_PUBLIC_KEY, SIGNATURE_FILE, _verify_manifest
 
 

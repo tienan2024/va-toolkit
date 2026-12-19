@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import shutil
 import subprocess
 import struct
@@ -344,7 +345,7 @@ def verify_archive_payloads(source,output,update_server=False):
 
 
 def compile_host(apps,work):
-    executable=Path(work)/'SolScriptHost.exe';source=Path(__file__).resolve().parent/'vm_bridge/SolScriptHost.cs'
+    executable=Path(work)/'SolScriptHost.exe';source=RESOURCE_ROOT / 'vm_bridge/SolScriptHost.cs'
     command=[str(compiler_path()),'/nologo','/platform:x64','/r:System.Core.dll','/r:System.Web.Extensions.dll',
              '/r:'+str(apps/'myLibs/Apps.Interface.dll'),'/out:'+str(executable),str(source)]
     compiled=subprocess.run(command,capture_output=True,encoding='utf-8',errors='replace',timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)

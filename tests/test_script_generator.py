@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT / 'src'))
 from script_generator import (default_config,validate_config,generate_sources,user_regions,
     save_script,run_cases,run_regression,compiler_path,parse_ngtype,ScriptError,OUTPUTS)
 
@@ -110,7 +110,7 @@ class ScriptGeneratorTests(unittest.TestCase):
 
 class ScriptCLITests(unittest.TestCase):
     def cli(self,*args,code=0):
-        binary=os.environ.get('VT_TOOLBOX_CLI_BINARY');prefix=[binary] if binary else [sys.executable,'-X','utf8',str(ROOT/'cli.py')]
+        binary=os.environ.get('VT_TOOLBOX_CLI_BINARY');prefix=[binary] if binary else [sys.executable,'-X','utf8',str(ROOT/'src'/'cli.py')]
         r=subprocess.run(prefix+list(map(str,args)),capture_output=True,encoding='utf-8',timeout=40,
                          creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
         self.assertEqual(r.returncode,code,r.stdout+r.stderr);return json.loads(r.stdout)

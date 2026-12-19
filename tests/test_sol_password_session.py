@@ -1,7 +1,7 @@
 import json,sys,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import patch
-sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parent)]
+sys.path[:0]=[str(Path(__file__).resolve().parents[1] / 'src'),str(Path(__file__).resolve().parent)]
 from PySide6.QtWidgets import QApplication,QDialog
 from script_ui import ScriptPage
 from sol_apply_ui import SolApplyDialog

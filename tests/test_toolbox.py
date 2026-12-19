@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT / 'src'))
 from toolbox import ToolboxWindow
 
 

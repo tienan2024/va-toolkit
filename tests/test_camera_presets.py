@@ -1,7 +1,7 @@
 import sys,tempfile,unittest,json,copy
 from pathlib import Path
 from dataclasses import replace
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]));sys.path.insert(0,str(Path(__file__).resolve().parent))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'));sys.path.insert(0,str(Path(__file__).resolve().parent))
 from camera_presets import CameraPresetStore,PAGE_KEYS,defaults,model_key,SCHEMA
 from camera_options import PRESETS
 from camera_model import CameraError

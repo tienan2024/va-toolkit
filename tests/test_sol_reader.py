@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT / 'src'))
 from sol_reader import read_sol,frame_records,xml_root,_ports,SolError
 
 

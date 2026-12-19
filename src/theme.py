@@ -1,5 +1,5 @@
 """Shared native-widget visual language for VA Toolkit."""
-from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 THEME = """
 QMainWindow, QWidget { background: #f4f4f1; color: #263548; font-size: 13px; }
 QLabel { background: transparent; }
@@ -71,7 +71,7 @@ QTableWidget#CameraMetrics { background: #fff; alternate-background-color: #f3f6
 QTableWidget#CameraMetrics::item { padding: 0 9px; }
 QTableWidget#CameraMetrics QHeaderView::section { background: #edf2f7; color: #41566d; border: 0; border-bottom: 1px solid #d6dfe9; padding: 6px 9px; font-weight: 600; }
 """
-THEME = THEME.replace('__CHECK_ICON__', (Path(__file__).parent/'assets/check.svg').as_posix().replace("'", "\\'"))
+THEME = THEME.replace('__CHECK_ICON__', (RESOURCE_ROOT / 'assets/check.svg').as_posix().replace("'", "\\'"))
 
 # Scoped controls: retain the toolbox palette without inheriting Windows' arrows.
 CAMERA_CONTROLS = """
@@ -108,7 +108,7 @@ QWidget#CameraPage QMenu::item { padding: 8px 18px; border-radius: 4px; }
 QWidget#CameraPage QMenu::item:selected { background: #eeebfc; color: #42308c; }
 """
 for _token,_asset in [('__CHEVRON__','chevron-down.svg'),('__PLUS__','plus.svg'),('__MINUS__','minus.svg')]:
-    CAMERA_CONTROLS=CAMERA_CONTROLS.replace(_token,(Path(__file__).parent/'assets'/_asset).as_posix().replace("'","\\'"))
+    CAMERA_CONTROLS=CAMERA_CONTROLS.replace(_token,(RESOURCE_ROOT / 'assets'/_asset).as_posix().replace("'","\\'"))
 
 CAMERA_POPUP = """
 QListView { background: #ffffff; color: #263548; border: 1px solid #cbd0d6; border-radius: 7px; padding: 5px; outline: 0; }

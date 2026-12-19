@@ -6,6 +6,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import re
 from tempfile import NamedTemporaryFile
 from unicodedata import east_asian_width
@@ -93,7 +94,7 @@ def quantity_text(value):
 
 
 def shipping_defaults():
-    path = Path(__file__).with_name('assets') / 'shipping-catalog.json'
+    path = RESOURCE_ROOT / 'assets' / 'shipping-catalog.json'
     data = json.loads(path.read_text(encoding='utf-8'))
     templates = {
         name: tuple(Material(row['name'], row['model'], row['unit'],

@@ -3,7 +3,7 @@ from dataclasses import dataclass,asdict,field,fields,replace
 import hashlib
 import json
 import math
-from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import re
 from camera_options import LENSES,model_preset,preferred_frame_selector
 
@@ -244,7 +244,7 @@ def workflow_settings():
 
 
 def reference_settings():
-    path = Path(__file__).with_name('assets') / 'camera-reference-cl024-91gm.json'
+    path = RESOURCE_ROOT / 'assets' / 'camera-reference-cl024-91gm.json'
     return settings_from_dict(json.loads(path.read_text(encoding='utf-8-sig')))
 
 

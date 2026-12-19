@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT));sys.path.insert(0,str(ROOT/'tests'))
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT / 'src'));sys.path.insert(0,str(ROOT/'tests'))
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication,QDialog
 from sol_apply_ui import SolApplyDialog

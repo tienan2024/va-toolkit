@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT / 'src'))
 from engine import Asset,Settings,SynthesisError,save_recipe
 from pool import (PoolEntry,choose_sample,generate_pool_batch,save_pool_recipe,
                   load_pool_recipe,POOL_SCHEMA)

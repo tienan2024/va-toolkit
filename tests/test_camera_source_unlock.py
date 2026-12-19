@@ -1,7 +1,7 @@
 import copy,sys,unittest
 from pathlib import Path
 from unittest.mock import patch
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from camera_model import CameraSettings,CameraError,node_id
 from camera_transaction import compare,apply_comparison,CameraWriteError,IO_SOURCE_KEYS
 from test_camera import FakeCamera

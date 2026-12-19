@@ -2,7 +2,7 @@ import ctypes,hashlib,sys,tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'src'))
 from camera_mfa import import_mfa,read_mfa,MfaImportError,MAGIC
 from camera_sdk import Camera
 from camera_model import CameraError

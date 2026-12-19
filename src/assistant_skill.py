@@ -3,11 +3,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from resource_paths import RESOURCE_ROOT
 import sys
 import tempfile
 
 FILES = ('SKILL.md', 'agents/openai.yaml', 'references/operations.md')
-SOURCE = Path(__file__).resolve().parent / 'skills/va-toolkit'
+SOURCE = RESOURCE_ROOT / 'skills/va-toolkit'
 
 
 def _command():

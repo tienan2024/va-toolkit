@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT / 'src'))
 from camera_model import CameraSettings,calculate,settings_from_dict,config_dict,node_id,import_mfs_text,CameraError
 from camera_sdk import NodeUnavailable,discover_mvs,enumerate_cameras
 from camera_transaction import (compare,apply_comparison,CameraWriteError,selectors,read_output_sources,read_trigger_ios,

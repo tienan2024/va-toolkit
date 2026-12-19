@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
-REPOSITORY = 'tienan2024/vt-studio-toolbox'
+REPOSITORY = 'tienan2024/va-toolkit'
 RELEASES = f'https://github.com/{REPOSITORY}/releases'
 LATEST = f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
 EXE = 'VAToolkit.exe'
@@ -27,7 +27,7 @@ MAX_UNPACKED = 2 * 1024**3
 PACKAGE_ROOT = 'VTStudioToolbox'
 MIRROR_CONFIG = 'update-mirror.txt'
 MIRROR_SCHEMA = 'vt-studio-update/2'
-DEFAULT_MIRROR = 'https://8.136.193.85:8443/updates/vt-studio-toolbox'
+DEFAULT_MIRROR = 'https://8.136.193.85:8443/updates/va-toolkit'
 RELEASE_PUBLIC_KEY = bytes.fromhex('f39b8552841d2b38ec41f3a022a2ed0a25facdc0813a17598e935abd0bacfb6d')
 MANIFEST_FILE = 'latest.json'
 SIGNATURE_FILE = 'latest.json.sig'

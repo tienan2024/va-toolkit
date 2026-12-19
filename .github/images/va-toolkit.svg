@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="388" viewBox="0 0 1440 388" role="img" aria-labelledby="title desc">
+  <title id="title">VA Toolkit · Vision &amp; Automation</title>
+  <desc id="desc">A line scan camera inspects material moving between two orange lights.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2=".4">
+      <stop stop-color="#0e1929"/><stop offset=".63" stop-color="#162c42"/><stop offset="1" stop-color="#0e1f33"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/><stop offset=".6" stop-color="white"/>
+    </linearGradient>
+    <linearGradient id="material"><stop offset=".425" stop-color="#fff" stop-opacity="0"/><stop offset=".565" stop-color="#fff"/></linearGradient>
+    <mask id="feed" maskUnits="userSpaceOnUse" x="-1056" y="-267" width="1440" height="388"><rect x="-1056" y="-267" width="1440" height="388" fill="url(#material)"/></mask>
+    <mask id="right"><rect width="1440" height="388" fill="url(#fade)"/></mask>
+    <pattern id="grid" width="64" height="32" patternUnits="userSpaceOnUse">
+      <path d="M0 0 64 32 M0 32 64 0" stroke="#92bddb" opacity=".15" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="orange" x2=".6" y2="1">
+      <stop stop-color="#ff914b"/><stop offset="1" stop-color="#e15315"/>
+    </linearGradient>
+    <linearGradient id="bar" x2=".2" y2="1">
+      <stop stop-color="#ffbb75"/><stop offset="1" stop-color="#ff7736"/>
+    </linearGradient>
+    <linearGradient id="glass">
+      <stop stop-color="#263d54"/><stop offset=".34" stop-color="#47657e"/><stop offset=".66" stop-color="#192f45"/><stop offset="1" stop-color="#30495d"/>
+    </linearGradient>
+    <linearGradient id="metal" x2=".8" y2=".9">
+      <stop stop-color="#f7fcff"/><stop offset="1" stop-color="#97b5cf"/>
+    </linearGradient>
+    <linearGradient id="beam" x2="0" y2="1">
+      <stop stop-color="#59f6ee" stop-opacity=".05"/><stop offset="1" stop-color="#42fff2" stop-opacity=".54"/>
+    </linearGradient>
+    <pattern id="holes" width="28" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="14" cy="10" r="5" fill="#52728b"/><circle cx="14" cy="11" r="4.3" fill="#142638"/>
+    </pattern>
+    <g id="lamp" stroke-linejoin="round">
+      <path d="M0 0 168-84 190-73 22 11Z" fill="url(#bar)"/>
+      <path d="M22 11 190-73V-54L22 30Z" fill="#e46024"/>
+      <path d="M0 0 22 11V30L0 19Z" fill="#a33917"/>
+      <path d="M25 26 187-55" stroke="#ffde92" stroke-width="5"/>
+      <path d="M25 29 187-52" stroke="#ff9c44" stroke-width="10" opacity=".28"/>
+      <path d="M12 1 165-75M17 4 170-72" stroke="#a14417" opacity=".55" stroke-width="2"/>
+      <circle cx="11" cy="15" r="3.8" fill="#632614"/>
+    </g>
+    <g id="ticks" stroke="#8bb2d3" opacity=".6"><path d="M-10 0H10M0-10V10"/></g>
+    <clipPath id="frame"><rect width="1440" height="388" rx="26"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1440" height="388" fill="url(#bg)"/>
+    <g mask="url(#right)">
+      <rect width="1440" height="388" fill="url(#grid)"/>
+      <path d="M530 45 1360 460M720-62 1510 333M570 505 1510 35" fill="none" stroke="#7098ba" stroke-dasharray="7 10" opacity=".54"/>
+      <use href="#ticks" x="787" y="83"/><use href="#ticks" x="1300" y="82"/>
+      <use href="#ticks" x="819" y="316"/><use href="#ticks" x="1353" y="250"/>
+    </g>
+    <g font-family="Segoe UI,Arial,sans-serif">
+      <rect x="84" y="110" width="119" height="119" rx="29" fill="url(#orange)"/>
+      <path d="M101 142H116L130 181L144 142H159L137 198H123ZM145 198L166 142H180L201 198H186L182 186H163L159 198ZM167 175H178L172.5 158Z" fill="#fff" fill-rule="evenodd" transform="translate(-7)"/>
+      <text x="232" y="213" font-weight="700" font-size="123" letter-spacing="-6" fill="#f4f9ff">Toolkit</text>
+      <text x="88" y="293" font-weight="600" font-size="27" letter-spacing="6" fill="#aac6de">VISION &amp; AUTOMATION</text>
+    </g>
+    <g transform="translate(1056,267)">
+      <!-- Material and perforations on the conveyor plane -->
+      <g mask="url(#feed)">
+      <g transform="matrix(1 .5 -1 .5 0 0)">
+        <rect x="-800" y="-115" width="1210" height="230" fill="#0c1826"/>
+        <rect x="-800" y="-105" width="1210" height="210" fill="#2b445d"/>
+        <path d="M-800-111H410M-800 111H410" stroke="#7190a8" stroke-width="4"/>
+        <rect x="-800" y="-88" width="1210" height="176" fill="url(#metal)"/>
+        <path d="M-800-61H410M-800 61H410" stroke="#83a2bf" stroke-width="1.8"/>
+        <path d="M-800-80H410V-60H-800ZM-800 60H410V80H-800Z" fill="url(#holes)"/>
+        <path d="M-225-46H-135V46H-225ZM-110-46H-20V46H-110ZM5-46H95V46H5ZM120-46H210V46H120Z" stroke="#7496b0" stroke-width="2" fill="#afc8d9"/>
+        <path d="M-203-22H-157M-203-12H-170M-88-22H-42M-88-12H-55M27-22H73M27-12H60M142-22H188M142-12H175" stroke="#6c8ea8" stroke-width="4"/>
+        <path d="M35 26 48 15 55 18 65 6 61 22 48 28Z" fill="#7c3417"/>
+        <path d="M22 10V-2H34M65-2H77V10M77 26V38H65M34 38H22V26" stroke="#ff5a10" fill="none" stroke-width="4"/>
+      </g>
+      </g>
+      <path d="M-26-113 -106 53 106-53 26-113Z" fill="url(#beam)"/>
+      <path d="M-26-113 -106 53M26-113 106-53" stroke="#60fff3" stroke-width="1.7" opacity=".84"/>
+      <path d="M-106 53 106-53" stroke="#02becc" stroke-width="14" opacity=".5"/>
+      <path d="M-106 53 106-53" stroke="#96fffb" stroke-width="4"/>
+      <use href="#lamp" x="-231" y="-67"/>
+      <use href="#lamp" x="38" y="67"/>
+      <g transform="translate(0,-114)">
+        <path d="M-30-61H30V-5C30 13-30 13-30-5Z" fill="url(#glass)"/>
+        <ellipse cy="-4" rx="30" ry="12" fill="#0d1e30" stroke="#718da5" stroke-width="2"/>
+        <ellipse cy="-3" rx="19" ry="7" fill="#168693"/>
+        <ellipse cy="-2" rx="13" ry="4" fill="#97fffa"/>
+        <path d="M-31-33C-31-15 31-15 31-33V-20C31-2-31-2-31-20Z" fill="#16293e" stroke="#799ab4" stroke-width="1.6"/>
+        <path d="M-30-40C-30-23 30-23 30-40" stroke="#ff8640" stroke-width="5" fill="none"/>
+        <path d="M-65-104 0-136 65-104 0-72Z" fill="#edeff2"/>
+        <path d="M-65-104 0-72V-30L-65-62Z" fill="#b3cedf"/>
+        <path d="M0-72 65-104V-62L0-30Z" fill="#6888a6"/>
+        <path d="M-55-91 -11-69M-55-83 -11-61M-55-75 -11-53" stroke="#5d7c95" stroke-width="3"/>
+        <path d="M14-69 52-88V-69L14-50Z" fill="#1c344c"/>
+        <circle cx="42" cy="-73" r="4" fill="#41edc2"/>
+        <path d="M-29-98 10-118 30-108 -9-88Z" fill="#304b63"/>
+        <path d="M-22-99 11-115" stroke="#ff782d" stroke-width="4.5"/>
+      </g>
+    </g>
+  </g>
+</svg>

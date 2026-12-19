@@ -41,8 +41,8 @@ foreach ($vtRuntimeName in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140
     $vtRuntimeSource = Join-Path $vtQtFolder $vtRuntimeName
     if (Test-Path -LiteralPath $vtRuntimeSource) { Copy-Item -LiteralPath $vtRuntimeSource -Destination $vtRuntimeTarget -Force }
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $vtPortableFolder '使用说明.md')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $vtPortableFolder 'README.md') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '使用说明.md') -Destination (Join-Path $vtPortableFolder '使用说明.md')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '使用说明.md') -Destination (Join-Path $vtPortableFolder 'README.md') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs') -Destination $vtPortableFolder -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples') -Destination $vtPortableFolder -Recurse -Force
 $vtLegacyDocFolder = Join-Path $vtPortableFolder 'legacy'

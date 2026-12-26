@@ -22,11 +22,13 @@
 
 ## 🚀 Quick start
 
-1. Download the **[Windows x64 portable ZIP](https://8.136.193.85:8443/updates/va-toolkit/8.2.2/VAToolkit-8.2.2-windows-x64.zip)** or pick the file starting with `VAToolkit-` from [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest).
+1. Download the **[Windows x64 portable ZIP](https://8.136.193.85:8443/updates/va-toolkit/stable/8.3.0/VAToolkit-8.3.0-windows-x64.zip)** or pick the file starting with `VAToolkit-` from [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest).
 2. Extract the entire archive and run `VAToolkit\VAToolkit.exe`. Keep the `_internal` folder alongside it. The portable build includes Python.
 3. Open **工位示意图** (station layout), select **轴测图** (isometric view) and click a light. Edit the angle or distance along its optical axis. The generic example works without a camera or SolidWorks.
 
 > The optional model library is available under **系统设置 → 工位模型库**. Ask your administrator for a download code for the first installation. Installed models work offline.
+
+Users on 8.2.2 or earlier need a one-time manual upgrade to the new signed channel. Version 8.3.0 includes CPU glue transmission synthesis. The optional monochrome LoRA workflow requires a separate local runtime and weights.
 
 ## 🧰 Design and commissioning
 

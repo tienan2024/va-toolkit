@@ -19,8 +19,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from vt_file_menu import update_converted_annotations
 from vt_xml import write_vt_xml
+import glue_synthesis
 
-VERSION = "8.2.2"
+VERSION = "8.3.0"
 PRODUCT_NAME = "VA Toolkit"
 PRODUCT_TITLE = PRODUCT_NAME + " · 视觉与自动化工具箱"
 DEFAULT_OUTPUT_SUFFIX = "_制作缺陷"
@@ -208,7 +209,7 @@ class Settings:
         if type(self.export_vt_xml) is not bool:
             raise SynthesisError('VT XML导出选项须为布尔值。')
         normalize_output_suffix(self.output_suffix)
-        if self.mode not in ("darken", "texture"):
+        if self.mode not in ("darken", "texture", "transmission", "glue_lora"):
             raise SynthesisError("不支持的合成方式。")
         numeric = [self.scale_min, self.scale_max, self.rotation, self.strength_min,
                    self.strength_max, self.feather, self.reference_gray, *self.roi]
@@ -422,13 +423,20 @@ def synthesize(base: Image.Image, asset: Asset, settings: Settings, seed: int):
         if settings.mode == "darken":
             donor_signal |= bool(np.any(donor[active] < reference))
             transferred = original * np.clip(donor/reference, 0, 1)
-        else:
+        elif settings.mode == "texture":
             transferred = donor
+        else:
+            transferred = glue_synthesis.transmission(original, mask)
+            if settings.mode == "glue_lora":
+                transferred, model_info = glue_synthesis.refine(base, rect, mask, transferred, seed)
         result = np.rint(np.clip(original*(1-alpha)+transferred*alpha, 0, 255)).astype(np.uint8)
         changed = result != original.astype(np.uint8)
         if base.mode == "RGB":
             changed = np.any(changed, axis=2)
         if not changed.any():
+            # A new random placement cannot repair an unusable model. Avoid 80 GPU reloads.
+            if settings.mode == "glue_lora":
+                raise RuntimeError("胶滴 LoRA 输出未改变像素，请增大圈选、降低羽化或更换种子。")
             continue
         ys, xs = np.nonzero(changed)
         bbox = [x+int(xs.min()), y+int(ys.min()), x+int(xs.max())+1, y+int(ys.max())+1]
@@ -448,6 +456,10 @@ def synthesize(base: Image.Image, asset: Asset, settings: Settings, seed: int):
             "mask_definition": "255 = pixel changed after 8-bit quantization; 0 = unchanged",
             "source_defect": asset.provenance,
         }
+        if settings.mode in ("transmission", "glue_lora"):
+            record["glue_profile"] = "transmission-v1"
+        if settings.mode == "glue_lora":
+            record["glue_lora"] = model_info
         if rgb_ref is not None:
             record["reference_rgb"] = list(rgb_ref)
         return output, full_mask, record

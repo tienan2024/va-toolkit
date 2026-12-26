@@ -27,8 +27,11 @@ MAX_UNPACKED = 2 * 1024**3
 PACKAGE_ROOT = 'VTStudioToolbox'
 MIRROR_CONFIG = 'update-mirror.txt'
 MIRROR_SCHEMA = 'vt-studio-update/2'
-DEFAULT_MIRROR = 'https://8.136.193.85:8443/updates/va-toolkit'
-RELEASE_PUBLIC_KEY = bytes.fromhex('f39b8552841d2b38ec41f3a022a2ed0a25facdc0813a17598e935abd0bacfb6d')
+LEGACY_MIRROR = 'https://8.136.193.85:8443/updates/va-toolkit'
+# Keep the previous public key scoped to the existing, separately signed station library.
+DEFAULT_MIRROR = LEGACY_MIRROR + '/stable'
+RELEASE_PUBLIC_KEY = bytes.fromhex('219f40876849984ec47b5c5d930701dd4c1efae4421a2ec23a9f65e35c66756a')
+LEGACY_LIBRARY_KEY = bytes.fromhex('f39b8552841d2b38ec41f3a022a2ed0a25facdc0813a17598e935abd0bacfb6d')
 MANIFEST_FILE = 'latest.json'
 SIGNATURE_FILE = 'latest.json.sig'
 
@@ -95,7 +98,10 @@ def configured_mirror():
             setting = path.read_text(encoding='utf-8-sig')
     if setting is None:
         setting = DEFAULT_MIRROR
-    return mirror_base(setting) if setting.strip() else ''
+    base = mirror_base(setting) if setting.strip() else ''
+    if base in (LEGACY_MIRROR, LEGACY_MIRROR.replace('/va-toolkit', '/vt-studio-toolbox')):
+        return DEFAULT_MIRROR
+    return base
 
 
 class _UpdateRedirects(HTTPRedirectHandler):
@@ -134,16 +140,20 @@ def _asset_url(asset):
     return url
 
 
-def verify_signature(raw, signature):
+def verify_signature(raw, signature, *, station_library=False):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
     if len(signature) != 64:
         raise UpdateError('发布签名格式无效，已停止安装。')
-    try:
-        Ed25519PublicKey.from_public_bytes(RELEASE_PUBLIC_KEY).verify(signature, raw)
-    except InvalidSignature as exc:
-        raise UpdateError('发布签名验证失败，已停止安装。') from exc
+    keys = (RELEASE_PUBLIC_KEY, LEGACY_LIBRARY_KEY) if station_library else (RELEASE_PUBLIC_KEY,)
+    for public_key in keys:
+        try:
+            Ed25519PublicKey.from_public_bytes(public_key).verify(signature, raw)
+            return
+        except InvalidSignature:
+            continue
+    raise UpdateError('发布签名验证失败，已停止安装。')
 
 
 def _verify_manifest(raw, signature):

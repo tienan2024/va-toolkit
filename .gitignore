@@ -39,3 +39,9 @@ annotation_bridge/Connect-USB.cmd
 annotation_bridge/Connect-USB.ps1
 annotation_bridge/android/.gradle/
 annotation_bridge/android/local.properties
+
+# Local training weights must never be part of a software release.
+*.safetensors
+*.ckpt
+*.pt
+*.pth

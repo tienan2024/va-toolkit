@@ -122,7 +122,7 @@ def parser():
     quantity.add_argument('--count',type=int,help='每张 OK 生成数量，1～1000；覆盖配方总数模式')
     quantity.add_argument('--total',type=int,help='本批精确总数，1～100000；按OK顺序均匀分配')
     syn.add_argument('--seed',type=int)
-    syn.add_argument('--mode',choices=['darken','texture'])
+    syn.add_argument('--mode',choices=['darken','texture','transmission','glue_lora'])
     syn.add_argument('--class-name')
     syn.add_argument('--output-suffix', help='图片与标注共用的文件名后缀，默认 _制作缺陷')
     syn_roi=syn.add_mutually_exclusive_group()
@@ -228,7 +228,7 @@ def command_schema():
                            '--ok':'one or more explicitly OK files; overrides recipe paths',
                            '--input-folder':'top-level OK images; mutually exclusive with --ok',
                            '--output':'output root; creates unique batch',
-                           '--count':'per OK image 1..1000', '--mode':['darken','texture'],
+                           '--count':'per OK image 1..1000', '--mode':['darken','texture','transmission','glue_lora'],
                            '--total':'exact batch total 1..100000; mutually exclusive with --count; balanced in OK input order',
                            '--class-name':'1..80 characters', '--seed':'0..2147483647',
                            '--scale-min':'0.02..5', '--scale-max':'0.02..5; >= minimum',

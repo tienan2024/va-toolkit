@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from uuid import uuid4
 import zipfile
@@ -14,12 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from engine import VERSION
 from first_launch import INTRO_URL
-from update_service import (DEFAULT_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, _get, _read,
+from update_service import (DEFAULT_MIRROR, LEGACY_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, _get, _read,
                             _mirror_release, _verify_manifest, version_tuple)
 
 BASE = DEFAULT_MIRROR
 HOST = 'root@' + urlsplit(BASE).hostname
-REMOTE = '/srv/vt-studio-ota'
+REMOTE = '/srv/vt-studio-ota/stable'
 SLUG = urlsplit(INTRO_URL).path.rstrip('/').split('/')[-1]
 SITE = ROOT / 'website' / 'vt-studio'
 
@@ -55,7 +56,7 @@ def public_build(key):
                 require(not any(part in path for part in ('/station-cad/', '/secrets/', '/verification/',
                     '/diagnostics/', '/.git/', '/outputs/', '/.env')) and not path.endswith(
                     ('.sol', '.pem', '.key', '.mfs', '.mfa', '.pfx', '.sldprt', '.sldasm', '.slddrw',
-                     '.jks', '.keystore', '.vtmodels.gz', '.slddrt', '.log')),
+                     '.jks', '.keystore', '.vtmodels.gz', '.slddrt', '.log', '.safetensors', '.ckpt', '.pt', '.pth')),
                     f'Private asset in public archive: {name}')
     manifest, sig = folder / MANIFEST_FILE, folder / SIGNATURE_FILE
     raw = manifest.read_bytes()
@@ -90,6 +91,7 @@ def website(exe, download):
     require(version_tuple(old) <= version_tuple(VERSION), 'Website already ahead')
     if old != VERSION:
         html = html.replace(f'v={old}"', f'v={VERSION}"').replace(f'{old} 便携版', f'{VERSION} 便携版')
+        html = html.replace(f'{LEGACY_MIRROR}/{old}/VAToolkit-', f'{BASE}/{old}/VAToolkit-')
         html = html.replace(f'{BASE}/{old}/VAToolkit-{old}-', f'{BASE}/{VERSION}/VAToolkit-{VERSION}-')
     require(html.count(f'href="{download}"') == 2, 'Review both website download links')
     index.write_text(html, 'utf-8')
@@ -105,10 +107,16 @@ def website(exe, download):
 
 def publish(args):
     archive, manifest, sig, size, digest, portable, download = public_build(args.key)
-    previous = _mirror_release(BASE, '0.0.0')
-    require(previous and version_tuple(previous.version) <= version_tuple(VERSION), 'Mirror is ahead')
+    try:
+        previous = _mirror_release(BASE, '0.0.0')
+        require(previous and version_tuple(previous.version) <= version_tuple(VERSION), 'Mirror is ahead')
+    except HTTPError as exc:
+        # Bootstrap only a genuinely absent channel. Never replace a broken manifest or signature.
+        if not args.initialize or exc.code != 404 or exc.url != f'{BASE}/{MANIFEST_FILE}':
+            raise
+        previous = None
     raw = manifest.read_bytes()
-    if previous.version == VERSION:
+    if previous and previous.version == VERSION:
         require(previous.manifest == raw, 'Version already published with different contents')
     options = ['-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
                '-o', f'UserKnownHostsFile="{args.known_hosts.resolve().as_posix()}"', '-i', args.identity]
@@ -120,7 +128,9 @@ def publish(args):
     stage = '/srv/.vt-release-' + uuid4().hex
     target = f'{REMOTE}/{VERSION}'
     current = f'{REMOTE}/{MANIFEST_FILE}'
-    if previous.version != VERSION:
+    if not previous:
+        ssh(f'mkdir -p {REMOTE}; test ! -e {current}')
+    if not previous or previous.version != VERSION:
         ssh(f'mkdir -m 700 {stage}; mkdir {stage}/files')
         try:
             if ssh(f'if test -d {target}; then echo exists; fi') != 'exists':
@@ -135,8 +145,9 @@ def publish(args):
             subprocess.run(['scp', *options, manifest.name, HOST + ':' + stage + '/'], cwd=archive.parent, check=True)
             verify_public(archive.name, sig, size, digest, download)
             # Compare and swap under a shared release lock. A concurrent publisher wins.
-            ssh(f'exec 9>{REMOTE}.lock; flock -x 9; '
-                f'echo "{sha256(previous.manifest).hexdigest()}  {current}" | sha256sum -c -; '
+            guard = (f'echo "{sha256(previous.manifest).hexdigest()}  {current}" | sha256sum -c -'
+                     if previous else f'test ! -e {current}')
+            ssh(f'exec 9>{REMOTE}.lock; flock -x 9; {guard}; '
                 f'echo "{sha256(raw).hexdigest()}  {stage}/{manifest.name}" | sha256sum -c -; '
                 f'chmod 644 {stage}/{manifest.name}; mv -T {stage}/{manifest.name} {current}')
         finally:
@@ -168,4 +179,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('key', 'identity', 'known-hosts', 'site-manager'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--initialize', action='store_true', help='Allow creation of the empty stable channel')
     publish(parser.parse_args())

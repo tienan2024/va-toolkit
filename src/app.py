@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 from resource_paths import RESOURCE_ROOT
+from glue_synthesis import local_runtime
 import sys
 import uuid
 
@@ -663,11 +664,18 @@ class MainWindow(QMainWindow):
         self.method = QComboBox()
         self.method.addItem("暗缺陷迁移 · 保留底图纹理", "darken")
         self.method.addItem("纹理粘贴 · 复制素材外观", "texture")
+        self.method.addItem("胶滴透光率 · 保留底纹", "transmission")
+        self.method.addItem("胶滴 LoRA · 本机 GPU", "glue_lora")
         self.method.setMinimumWidth(0)
         self.method.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.method.setMinimumContentsLength(12)
-        self.method.setToolTip("暗缺陷迁移：灰度按亮度、RGB 按各通道背景估计衰减，只加暗；纹理粘贴：保留素材颜色并按强度混合。")
+        self.method.setToolTip("暗缺陷迁移：灰度按亮度、RGB 按各通道背景估计衰减，只加暗；纹理粘贴：保留素材颜色并按强度混合。胶滴模式使用圈选轮廓衰减底图亮度，LoRA 还会局部重绘灰度纹理。")
         form.addRow("合成方式", self.method)
+        self.glue_model = QPushButton("选择本机模型目录…")
+        self.glue_model.setToolTip("仅选择可信的部署目录。工具箱会调用其中的 Python，图像仅在本机处理。")
+        self.glue_model.clicked.connect(self.select_glue_home)
+        form.addRow(self.glue_model)
+        self.glue_model.hide()
         self.class_name = QLineEdit("脏污")
         self.class_name.setMaxLength(80)
         self.class_name.setToolTip("本素材池统一使用此缺陷类别；不同产品或不同缺陷类别请分池生成。")
@@ -697,7 +705,10 @@ class MainWindow(QMainWindow):
         automatic_layout.addWidget(self.auto_reference);automatic_layout.addStretch()
         reference_layout.addWidget(automatic_half,1)
         form.addRow("素材背景参考值",reference_row)
+        self._reference_row = reference_row
         self.auto_reference.toggled.connect(lambda checked:self.reference.setEnabled(not checked))
+        self.method.currentIndexChanged.connect(self.sync_glue_mode)
+        self.method.activated.connect(self.suggest_glue_label)
         self.auto_reference.toggled.connect(self.invalidate_preview)
         self.samples = QSpinBox()
         self.samples.setRange(1, 1000)
@@ -1595,6 +1606,40 @@ class MainWindow(QMainWindow):
             text += " · 已记录比例，导入 OK 后显示映射范围"
         self.roi_info.setText(text.replace('当前：','当前NG：',1))
 
+    def sync_glue_mode(self, *_):
+        mode = self.method.currentData()
+        self._reference_row.setEnabled(mode not in ("transmission", "glue_lora"))
+        self.glue_model.setVisible(mode == "glue_lora")
+        if mode == "glue_lora":
+            try:
+                local_runtime()
+                self.glue_model.setText("已选本机目录 · 更换…")
+            except RuntimeError:
+                self.glue_model.setText("选择本机模型目录…")
+
+    def suggest_glue_label(self, *_):
+        # Only an explicit change of mode may suggest a label. Recipes keep their own class.
+        if self.method.currentData() in ("transmission", "glue_lora") and self.class_name.text() == "脏污":
+            self.class_name.setText("胶滴")
+
+    def select_glue_home(self):
+        path = QFileDialog.getExistingDirectory(self, "选择可信的胶滴运行目录（将执行其中的 Python）")
+        if not path:
+            return
+        old = os.environ.get("VA_GLUE_HOME")
+        os.environ["VA_GLUE_HOME"] = path
+        try:
+            local_runtime()
+        except RuntimeError as exc:
+            if old is None:
+                os.environ.pop("VA_GLUE_HOME", None)
+            else:
+                os.environ["VA_GLUE_HOME"] = old
+            self.notify(str(exc), True)
+            return
+        self.sync_glue_mode()
+        self.invalidate_preview()
+
     def settings(self):
         def value(widget):
             return self.recipe_values.get(widget, widget.value())
@@ -1686,7 +1731,7 @@ class MainWindow(QMainWindow):
             self.seed_offset = self.seed_offset+1 if next_sample else 0
             sample_seed = settings.seed+self.seed_offset
             base = self.ok_canvas.image.copy()
-            self.notify("正在生成原尺寸预览…")
+            self.notify("正在加载本机 LoRA 并生成胶滴…" if settings.mode == "glue_lora" else "正在生成原尺寸预览…")
             # Same retry rule as the batch, so the preview for a seed is the image that batch sample gets.
             self._start(lambda worker: with_retries(
                 lambda seed: choose_sample(base,entries,settings,seed,worker.isInterruptionRequested),sample_seed), self.on_preview)

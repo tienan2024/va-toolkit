@@ -23,9 +23,11 @@
 
 ## 🚀 快速上手
 
-1. 下载 **[Windows x64 便携版](https://8.136.193.85:8443/updates/va-toolkit/8.2.2/VAToolkit-8.2.2-windows-x64.zip)**，也可以从 [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest) 选择以 `VAToolkit-` 开头的 ZIP。
+1. 下载 **[Windows x64 便携版](https://8.136.193.85:8443/updates/va-toolkit/stable/8.3.0/VAToolkit-8.3.0-windows-x64.zip)**，也可以从 [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest) 选择以 `VAToolkit-` 开头的 ZIP。
 2. 完整解压，双击 `VAToolkit\VAToolkit.exe`。保留同目录的 `_internal`，无需另外安装 Python。
 3. 打开 **工位示意图**，切换到「轴测图」，选中一盏条光，直接点击光轴旁的角度或距离修改数值。用通用示例即可体验，无需连接相机或安装 SolidWorks。
+
+> **升级到 8.3.0**　8.2.2 及更早版本请先手动下载一次，完整解压到新目录。之后使用新的签名更新通道。
 
 > **工位模型库** 可在「系统设置 → 工位模型库」独立下载或更新。首次安装需管理员提供下载码，安装后可离线使用。详见[模型库使用说明](docs/20-工位示意图.md#模型库下载与更新)。
 
@@ -43,7 +45,7 @@
 
 ## 🔍 训练图像与标注
 
-真实缺陷样本不足时，可用 **缺陷合成** 补充训练集。在 NG 图圈出缺陷和允许出现的区域，选入同款产品的 OK 底图，先预览，再按指定数量批量生成。每张结果都有同名的 [VT 多边形 XML](docs/09-VT_XML导出.md)，可对照掩膜检查标注范围。
+真实缺陷样本不足时，可用 **缺陷合成** 补充训练集。在 NG 图圈出缺陷和允许出现的区域，选入同款产品的 OK 底图，先预览，再按指定数量批量生成。每张结果都有同名的 [VT 多边形 XML](docs/09-VT_XML导出.md)，可对照掩膜检查标注范围。新增的[胶滴透光率](docs/使用说明.md#胶滴合成)模式可以保留旧底图的纤维纹理。灰度 LoRA 为实验选项，需单独部署本机推理环境和权重。
 
 | 原始 OK 底图 | 合成后的缺陷图 | 实际变化像素掩膜 |
 | :---: | :---: | :---: |

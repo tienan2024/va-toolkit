@@ -12,10 +12,10 @@ from time import monotonic
 from uuid import uuid4
 from zipfile import ZipFile
 
-from update_service import (DEFAULT_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, UpdateError,
+from update_service import (LEGACY_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, UpdateError,
                             _get, _read, update_root, verify_signature, version_name, version_tuple)
 
-BASE = DEFAULT_MIRROR + '/models'
+BASE = LEGACY_MIRROR + '/models'
 BUNDLED = RESOURCE_ROOT / 'assets' / 'station-cad'
 FILES = ('cv1.vtmodels.gz', 'cv1-parts.zip', 'installation-a4.slddrt', 'catalog.zip')
 SCHEMA = 'va-station-library/1'
@@ -38,7 +38,7 @@ class LibraryRelease:
 
 
 def parse_release(raw, signature):
-    verify_signature(raw, signature)
+    verify_signature(raw, signature, station_library=True)
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get('schema') != SCHEMA:
         raise UpdateError('模型库清单格式错误。')

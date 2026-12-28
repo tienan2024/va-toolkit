@@ -18,6 +18,7 @@ $vtPortableFolder = Join-Path $vtDistFolder 'VAToolkit'
 $vtCadSource = Join-Path $projectRoot 'assets/station-cad/cv1.vtmodels.gz'
 $vtCadParts = Join-Path $projectRoot 'assets/station-cad/cv1-parts.zip'
 $vtCadStock = Join-Path $projectRoot 'assets/station-cad/catalog.zip'
+$vtMountedLights = Join-Path $projectRoot 'assets/station-cad/mounted-lights.zip'
 $vtCadSheet = Join-Path $projectRoot 'assets/station-cad/installation-a4.slddrt'
 if ($IncludeStationCad -and ((-not (Test-Path -LiteralPath $vtCadSource -PathType Leaf)) -or
                              (-not (Test-Path -LiteralPath $vtCadParts -PathType Leaf)))) {
@@ -36,6 +37,7 @@ if ($IncludeStationCad) {
     New-Item -ItemType Directory -Path $vtCadTarget -Force | Out-Null
     Copy-Item -LiteralPath @($vtCadSource, $vtCadParts) -Destination $vtCadTarget
     if (Test-Path -LiteralPath $vtCadStock -PathType Leaf) { Copy-Item -LiteralPath $vtCadStock -Destination $vtCadTarget }
+    if (Test-Path -LiteralPath $vtMountedLights -PathType Leaf) { Copy-Item -LiteralPath $vtMountedLights -Destination $vtCadTarget }
     if (Test-Path -LiteralPath $vtCadSheet -PathType Leaf) { Copy-Item -LiteralPath $vtCadSheet -Destination $vtCadTarget }
 }
 foreach ($vtRuntimeName in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_codecvt_ids.dll')) {
@@ -44,14 +46,14 @@ foreach ($vtRuntimeName in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140
 }
 # The offline manual lives in the package root, one level above the numbered guides.
 $guide = Get-Content -LiteralPath (Join-Path $projectRoot 'docs/使用说明.md') -Raw -Encoding UTF8
-$offlineGuide = $guide -replace '\]\((?=\d{2}-)', '](docs/' -replace '\]\(\.\./examples/', '](examples/'
+$offlineGuide = $guide -replace '\]\((?=\d{2}-|AI胶滴生成\.md)', '](docs/' -replace '\]\(\.\./examples/', '](examples/'
 foreach ($name in '使用说明.md', 'README.md') {
     [IO.File]::WriteAllText((Join-Path $vtPortableFolder $name), $offlineGuide, [Text.UTF8Encoding]::new($false))
 }
 $docFolder = Join-Path $vtPortableFolder 'docs'
 New-Item -ItemType Directory -Path $docFolder -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $projectRoot 'docs') -File |
-    Where-Object { $_.Name -match '^\d{2}-.*\.md$' -or $_.Name -eq '使用说明.md' } |
+    Where-Object { $_.Name -match '^\d{2}-.*\.md$' -or $_.Name -in @('使用说明.md', 'AI胶滴生成.md', '8.4.0.md') } |
     Copy-Item -Destination $docFolder -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'examples') -Destination $vtPortableFolder -Recurse -Force
 $vtLegacyDocFolder = Join-Path $vtPortableFolder 'legacy'
@@ -64,6 +66,10 @@ $vtReportPath = Join-Path $vtVerificationFolder 'portable_smoke.json'
 $vtPortableExe = Join-Path $vtPortableFolder 'VAToolkit.exe'
 $vtCheck = Start-Process -FilePath $vtPortableExe -ArgumentList @('--verify-package', ('"{0}"' -f $vtReportPath)) -WindowStyle Hidden -PassThru -Wait
 $vtReport = Get-Content -LiteralPath $vtReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($vtCheck.ExitCode -ne 0 -or $vtReport.status -ne 'passed') {
+    throw "程序自检失败，详见 $vtReportPath。$($vtReport.traceback)"
+}
+if (-not $vtReport.ai_module_separate) { throw "GPU 模块与便携包未分离。" }
 if (-not $vtReport.script_sol_main_workflow -or -not $vtReport.script_editable_ports -or -not $vtReport.script_variable_groups -or -not $vtReport.sol_readonly_ports) {
     throw "变量编辑、输入输出分组或 SOL 只读提取验证失败。"
 }
@@ -80,7 +86,7 @@ if (-not $vtReport.startup_single_window -or -not $vtReport.annotation_bridge_re
     -not $vtReport.camera_read_compare_write_workflow -or -not $vtReport.camera_auto_device_model -or -not $vtReport.camera_model_presets -or
     -not $vtReport.camera_io_preset_layout -or -not $vtReport.camera_mfa_import -or -not $vtReport.camera_save_delay -or
     -not $vtReport.global_diagnostics -or -not $vtReport.ota_signature_runtime) { throw "SOL自动应用资源或相机页诊断失败。" }
-if ($vtCheck.ExitCode -ne 0 -or $vtReport.status -ne 'passed' -or -not $vtReport.frozen -or -not $vtReport.shipping_excel_export -or -not $vtReport.station_diagram_export -or
+if (-not $vtReport.frozen -or -not $vtReport.shipping_excel_export -or -not $vtReport.station_diagram_export -or
     ([bool]$vtReport.station_cad_library -ne [bool]$IncludeStationCad) -or
     $vtReport.rgb_preview_mode -ne 'RGB' -or $vtReport.rgb_bmp_bits -ne 24 -or
     -not $vtReport.rgb_mask_matches_changed_pixels -or -not $vtReport.rgb_recipe_restored -or
@@ -104,7 +110,7 @@ $vtCliInfoText | Set-Content -LiteralPath (Join-Path $vtVerificationFolder 'port
 if ($vtReport.product_name -ne 'VA Toolkit' -or $vtCliInfo.data.tool -ne 'VA Toolkit' -or
     $vtCliInfo.data.version -ne $vtVersion -or $vtReport.tool_version -ne $vtVersion) { throw "软件名称或版本不一致。" }
 & $Python -X utf8 (Join-Path $projectRoot 'packaging/make-release.py') $vtDistFolder
-if ($LASTEXITCODE -ne 0) { throw "生成便携包和兼容升级包失败。" }
+if ($LASTEXITCODE -ne 0) { throw "生成 VA Toolkit 便携升级包失败。" }
 Write-Output "版本压缩包：$vtZipPath"
 Write-Output "工具箱实际运行验证通过：Qt 导入、灰度/RGB 合成与掩膜、24 位 BMP、RGB 配方、VT Studio 原核心转换、模块间底图传递。"
 Write-Output "AI 命令行入口实际运行验证通过：VAToolkitCLI.exe info。"

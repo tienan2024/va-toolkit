@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 from PySide6.QtWidgets import QApplication
 
-from station_diagram import Diagram, FocusTarget, Mate, make_part, sample_diagram
+from station_diagram import Diagram, FocusTarget, Mate, make_part
 from station_installation import Bounds, FAR, NEAR, installation_plan, drilling_rings
 
 

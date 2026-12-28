@@ -41,9 +41,9 @@ class LibraryController(QObject):
         if source.damaged:
             return '需要修复'
         installed = self.window.station.model_library
-        if installed is None:
+        if installed is None or 'cv1.camera' not in installed.models:
             return '未安装'
-        return f'{source.version or "内置"} · {len(installed.models)} 个模型'
+        return f'{source.version or "内置"} · {len(dict(installed.palette_models()))} 个模型'
 
     def _status(self, phase, message):
         self.phase, self.message = phase, message
@@ -236,7 +236,7 @@ class LibraryPanel(QWidget):
             source = active_source()
             repair = source.damaged or source.version == ctl.release.version
             self.action.setText('修复模型库' if repair else
-                                '更新模型库' if ctl.window.station.model_library else '下载模型库')
+                                '更新模型库' if 'cv1.camera' in ctl.window.station.models else '下载模型库')
         self.action.setVisible(ctl.phase == 'available')
         self.cancel.setVisible(ctl.phase in ('downloading', 'cancelling'))
         self.cancel.setEnabled(ctl.phase == 'downloading')

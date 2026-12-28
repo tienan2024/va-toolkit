@@ -15,7 +15,7 @@ COLORS = {
     'material': '#318b77', 'roller': '#8e9bae', 'mount': '#716295',
     'guide': '#527e9a', 'base': '#647993',
 }
-VIEW_DEPTH = {'side': (0, -1, 0), 'top': (0, 0, 1), 'axon': (.68, .86, .774)}
+VIEW_DEPTH = {'side': (0, -1, 0), 'aisle': (0, 1, 0), 'top': (0, 0, 1), 'axon': (.68, .86, .774)}
 
 
 def _generic_mesh(kind, length, width, height):

@@ -9,9 +9,9 @@ from zipfile import ZipFile
 import numpy as np
 from PIL import Image
 
-from station_diagram import MAX_SIZE, rotate_point, validate_diagram
+from station_diagram import MAX_SIZE, front_view, rotate_point, validate_diagram
 
-from station_cad import active_source
+from station_cad import BAR_PREFIX, MOUNTED_LIGHTS, MOUNT_PREFIX, active_source, bar_offset, line_light_frame
 
 # SolidWorks front view uses X to the right and Y up. Its Z faces the viewer.
 STATION_TO_SW = np.array(((1, 0, 0), (0, 0, -1), (0, 1, 0)), dtype=float)
@@ -214,8 +214,29 @@ def _library_models(sw, folder, model_ids):
         return {}
     resources = active_source().folder
     extra = {ident for ident in model_ids if ident.startswith('extra.')}
-    return {**_unpack_library(sw, folder, model_ids - extra, resources / 'cv1-parts.zip'),
-            **_unpack_library(sw, folder, extra, resources / 'catalog.zip')}
+    mounted = {ident for ident in extra if ident.startswith(MOUNT_PREFIX)}
+    bars = {key: key.replace('extra.cv1.', 'extra.') for key in extra if key.startswith(BAR_PREFIX)}
+    base = (model_ids - extra) | ({'cv1.light'} if bars else set())
+    stock = (extra - mounted - bars.keys()) | (set(bars.values()) - {'extra.sx-t30-300'})
+    result = {**_unpack_library(sw, folder, base, resources / 'cv1-parts.zip'),
+              **_unpack_library(sw, folder, stock, resources / 'catalog.zip'),
+              **_unpack_library(sw, folder, mounted, MOUNTED_LIGHTS)}
+    for key, body in bars.items():
+        if body == 'extra.sx-t30-300':
+            result[key] = result['cv1.light']
+            continue
+        path, config, rotation, origin = result[body]
+        result[key] = path, config, rotation, origin + bar_offset(key)/1000
+        # Original CV1 upper and lower blocks, using the assembly's optical datum in metres.
+        parent = result['cv1.light'][0].parent
+        blocks = [
+            (parent/'相机支架下块.SLDPRT', '默认', np.array([[-1,0,0],[0,0,1],[0,1,0]]), (0,-.02509901537,.0298)),
+            (parent/'相机支架上块.SLDPRT', '默认', np.diag([-1,-1,1]), (0,-.00009901537,.0298)),
+        ]
+        if not all(block[0].is_file() for block in blocks):
+            raise StationExportError('缺少 CV1 条光支架上下块。')
+        result[key, 'blocks'] = blocks
+    return result
 
 
 def _unpack_library(sw, folder, model_ids, source):
@@ -228,6 +249,12 @@ def _unpack_library(sw, folder, model_ids, source):
         records = {key: spec['models'][key] for key in model_ids if key in spec['models']}
         if len(records) != len(model_ids):
             raise StationExportError('工位包含无法找到的原生零件。')
+        # A reference bracket is positioned relative to the same optical datum as its lamp.
+        if source == MOUNTED_LIGHTS:
+            records.update({(key, 'clamp'): row['clamp'] for key, row in list(records.items()) if 'clamp' in row})
+            for key in model_ids:
+                for i, block in enumerate(records[key].get('blocks', ())):
+                    records[key, i] = block
         pending = [record['file'] for record in records.values()]
         graph = {}
         while pending:
@@ -243,9 +270,21 @@ def _unpack_library(sw, folder, model_ids, source):
             graph[name] = spec['references'][name]
             pending.extend(graph[name])
     _relink(sw, {folder / name: [folder / ref for ref in refs] for name, refs in graph.items()})
-    return {key: (folder / row['file'], row['configuration'],
-                  np.reshape(row['rotation'], (3, 3)), np.asarray(row['origin']))
-            for key, row in records.items()}
+    result = {}
+    for key, row in records.items():
+        rotation = np.reshape(row['rotation'], (3, 3))
+        origin = np.asarray(row['origin'])
+        # Apply the same rigid transform to the lamp and any separate bracket blocks.
+        frame = line_light_frame(key[0] if isinstance(key, tuple) else key)
+        if frame is not None:
+            turn, offset = frame
+            rotation = rotation @ turn
+            origin = origin @ turn + offset / 1000
+        result[key] = folder / row['file'], row['configuration'], rotation, origin
+    for key in model_ids:
+        if 'blocks' in records[key]:
+            result[key, 'blocks'] = [result.pop((key,i)) for i in range(len(records[key]['blocks']))]
+    return result
 
 
 def placement_data(part, native_rotation=IDENTITY, native_origin=(0, 0, 0)):
@@ -319,9 +358,18 @@ def _generic_part(sw, part, path):
 def _create_assembly(sw, diagram, folder, name, native, created=None):
     parts_folder = folder / '零件'
     parts_folder.mkdir(exist_ok=True)
+    occurrences = list(diagram.parts)
     models = [native[part.model_id] if part.model_id else
               _generic_part(sw, part, parts_folder / f'{name}_{i:03d}_{part.kind}.SLDPRT')
               for i, part in enumerate(diagram.parts, 1)]
+    for part in diagram.parts:
+        for block in native.get((part.model_id, 'blocks'), ()):
+            occurrences.append(part)
+            models.append(block)
+        clamp = native.get((part.model_id, 'clamp'))
+        if clamp:
+            occurrences.append(part)
+            models.append(clamp)
     doc = _new_doc(sw, 2)
     if created is not None:
         created.add(_read(doc, 'GetTitle'))
@@ -331,7 +379,7 @@ def _create_assembly(sw, diagram, folder, name, native, created=None):
     # Insert all native occurrences at their final transforms in one call.
     # Opening and activating every file individually dominated the old export.
     transforms = [placement_data(part, rotation, origin)
-                  for part, (_, _, rotation, origin) in zip(diagram.parts, models)]
+                  for part, (_, _, rotation, origin) in zip(occurrences, models)]
     paths = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, tuple(str(row[0]) for row in models))
     coordinates = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, ('',)*len(models))
     flattened = _variant_array(value for transform in transforms for value in transform)
@@ -341,7 +389,7 @@ def _create_assembly(sw, diagram, folder, name, native, created=None):
         raise StationExportError('SolidWorks 未完成工位部件的批量插入。')
     doc.ClearSelection2(True)
     selection = _read(doc.SelectionManager, 'CreateSelectData')
-    for component, part, (path, config, _, _) in zip(components, diagram.parts, models):
+    for component, part, (path, config, _, _) in zip(components, occurrences, models):
         if Path(_read(component, 'GetPathName')).resolve() != path.resolve():
             raise StationExportError(f'「{part.name}」加载了错误的模型文件。')
         if config and component.ReferencedConfiguration != config:
@@ -352,7 +400,7 @@ def _create_assembly(sw, diagram, folder, name, native, created=None):
     doc.ClearSelection2(True)
     doc.ForceRebuild3(False)
     preview_boxes = []
-    for component, values, part, (_, config, _, _) in zip(components, transforms, diagram.parts, models):
+    for component, values, part, (_, config, _, _) in zip(components, transforms, occurrences, models):
         if config and component.ReferencedConfiguration != config:
             raise StationExportError(f'「{part.name}」的配置未按画布来源加载。')
         if not _read(component, 'IsFixed'):
@@ -604,7 +652,7 @@ def export_station(parent, diagram, progress=lambda _: None, bindings=None, *,
             native = _library_models(sw, folder / '零件', ids)
             if external:
                 native.update(_external_models(sw, folder / '零件/导入', external, bindings))
-            aisle_view = any(part.model_id == 'cv1.machine' for part in diagram.parts)
+            aisle_view = front_view(diagram.parts) == 'aisle'
             model, assembly, boxes = _create_assembly(sw, diagram, folder, name, native, created)
             progress('正在从新装配生成安装工程图与 DWG…')
             drawing_path = folder / f'{name}_安装接口图.SLDDRW'

@@ -26,7 +26,10 @@ if ($LASTEXITCODE -ne 0 -or $current -ne $Version -or $meta.version -ne $Version
     $meta.portable.filename -cne "VAToolkit-$Version-windows-x64.zip") {
     throw 'Release version or archive name mismatch.'
 }
-foreach ($artifact in @($meta,$meta.portable)) {
+if ($meta.size -ne $meta.portable.size -or $meta.sha256 -cne $meta.portable.sha256) {
+    throw 'Both signed paths must refer to the same VA Toolkit package.'
+}
+foreach ($artifact in @($meta.portable)) {
     $path = Join-Path $folder $artifact.filename
     if ((Get-Item -LiteralPath $path).Length -ne $artifact.size -or
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $artifact.sha256) {

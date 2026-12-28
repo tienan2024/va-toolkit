@@ -15,11 +15,11 @@ from PySide6.QtWidgets import (
     QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
 
-from station_cad import bundled_library, check_models
+from station_cad import ORIGINAL_LIGHTS, bundled_library, check_models, restore_light_mates
 from station_diagram import (
     Diagram, DiagramError, FocusTarget, MAX_COORD, MAX_PARTS, MAX_SIZE, OPTICAL, PARTS, VIEW_LABELS,
-    aiming, load_diagram, make_part, optical_angle, project,
-    sample_diagram, save_diagram, unproject,
+    aiming, front_view, load_diagram, make_part, optical_angle, project,
+    save_diagram, unproject,
 )
 from station_mates import (check_mates, mate_ports, move_assembly, nearest_mate, ports_for, slider_bounds,
                            slider_values, wrap)
@@ -685,12 +685,10 @@ class StationDiagramPage(QWidget):
         files = QHBoxLayout()
         files.addWidget(QLabel('工位名称'))
         files.addWidget(self.title,1)
-        sample_label = '载入 CV1' if self.model_library else '载入示例'
-        for label, handler in (('新建',self.new), (sample_label,self.load_sample),
-                               ('打开…',self.open_file), ('保存…',self.save_file)):
-            button = self.button(files, label, handler)
-            if label == sample_label:
-                self.sample_button = button
+        self.button(files, '新建', self.new)
+        self.sample_button = self.button(files, '载入 CV1', self.load_sample)
+        self.button(files, '打开…', self.open_file)
+        self.button(files, '保存…', self.save_file)
         self.export_button = QPushButton('导出…')
         self.export_button.setObjectName('Primary')
         export_menu = QMenu(self.export_button)
@@ -710,13 +708,15 @@ class StationDiagramPage(QWidget):
         self.export_button.setMenu(export_menu)
         files.addWidget(self.export_button)
         root.addLayout(files)
+        # 先把文件栏挂到页面。未设置父控件时显示按钮会弹出一个独立小窗。
+        self.sample_button.setVisible('cv1.camera' in self.models)
 
         workspace = QHBoxLayout()
         workspace.setSpacing(12)
         root.addLayout(workspace,1)
         left = QFrame()
         left.setObjectName('Panel')
-        left.setFixedWidth(220)
+        left.setFixedWidth(252)
         palette = QVBoxLayout(left)
         palette.setContentsMargins(10,10,10,10)
         palette.setSpacing(6)
@@ -962,7 +962,7 @@ class StationDiagramPage(QWidget):
     def build_part_palette(self, layout):
         modes = ModeStrip()
         modes.addItem('当前工位', 'station')
-        modes.addItem('通用零件库', 'generic')
+        modes.addItem('工位模型库', 'models')
         layout.addWidget(modes)
         self.stock_category = QComboBox()
         self._stock_categories()
@@ -990,14 +990,14 @@ class StationDiagramPage(QWidget):
             panels.append(scroll)
 
         def show_group(index):
-            if index == 1 and not self.generic_palette_scroll.widget().layout().count():
+            if index == 1 and not self.model_palette_scroll.widget().layout().count():
                 self.refresh_stock()
             self.stock_category.setVisible(index == 1 and self.stock_category.count() > 1)
             for group_index, panel in enumerate(panels):
                 panel.setVisible(group_index == index)
             self.import_button.setVisible(index == 0)
 
-        self.station_palette_scroll, self.generic_palette_scroll = panels
+        self.station_palette_scroll, self.model_palette_scroll = panels
         self.station_palette = panels[0].widget().layout()
         self._palette_signature = None
         self.import_button = self.button(layout, '读取 SolidWorks 部件…', self.import_native_file)
@@ -1008,9 +1008,15 @@ class StationDiagramPage(QWidget):
         previous = self.stock_category.currentData()
         with QSignalBlocker(self.stock_category):
             self.stock_category.clear()
-            self.stock_category.addItem('通用零件', '')
-            categories = dict.fromkeys(model.category for model in self.models.values() if model.category)
-            for category in categories:
+            self.stock_groups = {}
+            if self.model_library:
+                for key, model in self.model_library.palette_models():
+                    self.stock_groups.setdefault(model.category or 'CV1', []).append(key)
+                originals = [key for key in ORIGINAL_LIGHTS if key in self.models]
+                if originals:
+                    self.stock_groups['特殊光源装配'] = originals
+                    self.stock_groups.setdefault('线光', [])[:0] = originals
+            for category in self.stock_groups:
                 self.stock_category.addItem(category, category)
             if previous:
                 self.stock_category.setCurrentIndex(max(0, self.stock_category.findData(previous)))
@@ -1040,7 +1046,7 @@ class StationDiagramPage(QWidget):
                 item.set_part(item.part)
         self.scene.frame_key = None
         self.scene.invalidate()
-        self.sample_button.setText('载入 CV1')
+        self.sample_button.setVisible('cv1.camera' in self.models)
         self._stock_categories()
         self.stock_category.setVisible(self.palette_modes.currentIndex() == 1 and self.stock_category.count() > 1)
         self.refresh_stock()
@@ -1050,13 +1056,10 @@ class StationDiagramPage(QWidget):
     def refresh_stock(self):
         # Render only the chosen group, especially for long lists of light models.
         category = self.stock_category.currentData()
-        if category:
-            entries = [(key, model.label, self.model_library.prototype(key))
-                       for key, model in self.models.items() if model.category == category]
-        else:
-            entries = [(kind, info[0], make_part(kind)) for kind, info in PARTS.items()]
-        self.fill_palette(self.generic_palette_scroll, entries)
-        self.generic_palette_scroll.verticalScrollBar().setValue(0)
+        entries = [(key, self.models[key].label, self.model_library.prototype(key))
+                   for key in self.stock_groups.get(category, ())]
+        self.fill_palette(self.model_palette_scroll, entries)
+        self.model_palette_scroll.verticalScrollBar().setValue(0)
 
     def fit_palette_height(self, scroll):
         # Leave room for the placed parts list even on a short display.
@@ -1066,7 +1069,7 @@ class StationDiagramPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for scroll in (self.station_palette_scroll, self.generic_palette_scroll):
+        for scroll in (self.station_palette_scroll, self.model_palette_scroll):
             self.fit_palette_height(scroll)
 
     def fill_palette(self, scroll, entries):
@@ -1083,7 +1086,9 @@ class StationDiagramPage(QWidget):
             button.clicked.connect(lambda _, ident=key: self.add_part(ident))
             layout.addWidget(button, index//2, index%2)
         if not entries:
-            empty = QLabel('当前工位还没有部件')
+            empty = QLabel('请在「系统设置」中下载工位模型库'
+                           if scroll is self.model_palette_scroll else '当前工位还没有部件')
+            empty.setWordWrap(True)
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setFixedHeight(CARD_HEIGHT)
             layout.addWidget(empty, 0, 0, 1, 2)
@@ -1120,7 +1125,9 @@ class StationDiagramPage(QWidget):
 
     def _set_diagram(self, diagram, path=None):
         check_models(diagram, self.models)
-        check_mates(diagram, self.models)
+        restored = restore_light_mates(diagram, self.models)
+        if restored is not diagram:
+            diagram = maintain_focus(restored, self.models)
         verify_focus(diagram)
         self.scene.mates = {mate.child: mate for mate in diagram.mates}
         self.scene.snap_target = None
@@ -1135,6 +1142,7 @@ class StationDiagramPage(QWidget):
         self.parts.clear()
         self.title.setText(diagram.title)
         self.file_path = Path(path) if path else None
+        self.scene.view = self.projection_for(diagram.parts)
         for part in diagram.parts:
             self.insert_part(part)
         self.refresh_station_palette()
@@ -1160,13 +1168,13 @@ class StationDiagramPage(QWidget):
 
     def add_part(self, key, point=None):
         placed = self.scene.parts.get(key.removeprefix('placed:')) if key.startswith('placed:') else None
-        if not placed and key not in PARTS and key not in self.models:
+        if not placed and not any(key in group for group in self.stock_groups.values()):
             return
         if len(self.scene.parts) >= MAX_PARTS:
             self.notify(f'最多可放置 {MAX_PARTS} 个部件。', True)
             return
         model = self.models.get(placed.part.model_id if placed else key)
-        prototype = placed.part if placed else self.model_library.prototype(key) if model else make_part(key)
+        prototype = placed.part if placed else self.model_library.prototype(key)
         title = model.label if model else prototype.name
         default_origin = prototype.x, prototype.y, prototype.z
         index = 1
@@ -1193,7 +1201,11 @@ class StationDiagramPage(QWidget):
             self.canvas.centerOn(item)
         self.update_canvas_hint()
         self.refresh_station_palette()
-        self.message.hide()
+        self.refresh_front_view()
+        if model and model.reference_mount:
+            self.notify(f'{model.label} 使用示意支架，安装前请核对孔位、承载和光路。')
+        else:
+            self.message.hide()
         return item.part
 
     def active_item(self):
@@ -1625,7 +1637,7 @@ class StationDiagramPage(QWidget):
 
     def pos_from_mouse(self, point, original):
         result = unproject(point,self.scene.view,original)
-        fixed = 1 if self.scene.view == 'side' else 2
+        fixed = 1 if self.scene.view in ('side', 'aisle') else 2
         return tuple(original[i] if i == fixed else round(max(-MAX_COORD,min(MAX_COORD,
                      round(value/10)*10 if self.snap.isChecked() else value)),2) for i,value in enumerate(result))
 
@@ -1682,11 +1694,20 @@ class StationDiagramPage(QWidget):
         self.selection_changed()
         self.update_canvas_hint()
         self.refresh_station_palette()
+        self.refresh_front_view()
+
+    def projection_for(self, parts):
+        view = self.views.currentData()
+        return front_view(parts) if view == 'side' else view
+
+    def refresh_front_view(self):
+        if self.scene.view != self.projection_for(item.part for item in self.scene.parts.values()):
+            self.change_view(None)
 
     def change_view(self, _):
         chosen = self.scene.selected
         parts = self.diagram().parts
-        self.scene.view = self.views.currentData()
+        self.scene.view = self.projection_for(parts)
         self.scene.parts.clear()
         self.scene.clear()
         with QSignalBlocker(self.parts):
@@ -1701,6 +1722,7 @@ class StationDiagramPage(QWidget):
 
     def update_canvas_hint(self):
         axis = {'side':'X 向右 / Z 向上',
+                'aisle':'走道侧正视 · X 向左 / Z 向上',
                 'top':'X 向右 / Y 向下 · 保持高度',
                 'axon':'在 X/Y 平面拖动 · 保持高度'}[self.scene.view]
         self.count.setText(f'{len(self.scene.parts)} 部件 · {len(self.scene.mates)} 配合')
@@ -1723,7 +1745,11 @@ class StationDiagramPage(QWidget):
                 self.canvas_hint.setToolTip(f'{pair[0].owner} · {pair[0].label}' if pair else '')
             return
         self.canvas_hint.setToolTip('')
-        if self.scene.dimensions and optical_target(self.scene):
+        active = self.active_item()
+        if active and active.model and active.model.reference_mount:
+            self.canvas_hint.setText('示意支架 · 孔位和安装尺寸待核对')
+            self.canvas_hint.setToolTip('支架为布置示意，安装前请核对孔位、承载和光路。')
+        elif self.scene.dimensions and optical_target(self.scene):
             self.canvas_hint.setText('点图中数值按共同焦点调整 · 回车确认 / Esc 取消')
         else:
             self.canvas_hint.setText(axis+'   ·   右键平移 / 滚轮缩放')
@@ -1824,10 +1850,10 @@ class StationDiagramPage(QWidget):
             self.message.hide()
 
     def reference_diagram(self):
-        return self.model_library.sample if self.model_library else sample_diagram()
+        return self.model_library.sample if self.model_library else Diagram('未命名工位')
 
     def load_sample(self):
-        if self.confirm_replace():
+        if self.model_library and self.confirm_replace():
             self._set_diagram(self.reference_diagram())
             self.message.hide()
 
@@ -1979,7 +2005,8 @@ class StationDiagramPage(QWidget):
         font.setPixelSize(17)
         font.setBold(False)
         painter.setFont(font)
-        painter.drawText(QPointF(42,83),f'{VIEW_LABELS[self.scene.view]}   ·   mm   ·   '
+        label = '正视 X/Z（走道侧）' if self.scene.view == 'aisle' else VIEW_LABELS[self.scene.view]
+        painter.drawText(QPointF(42,83),f'{label}   ·   mm   ·   '
                          f'{len(diagram.parts)} 部件   ·   {len(diagram.mates)} 配合')
         self.scene.exporting = True
         try:

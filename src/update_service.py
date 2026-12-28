@@ -167,6 +167,12 @@ def _verify_manifest(raw, signature):
     if (data.get('filename') != filename or type(size) is not int or not 0 < size <= MAX_DOWNLOAD
             or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)):
         raise UpdateError('签名后的安装包信息无效。')
+    # 8.3.0 只接受旧文件名。新版本优先取签名内与其内容完全相同的 VA 包。
+    # 之前的双包清单里两份 ZIP 摘要不同，仍按原有 OTA 路径处理。
+    portable = data.get('portable')
+    va_name = f'VAToolkit-{version}-windows-x64.zip'
+    if portable == dict(filename=va_name, size=size, sha256=digest):
+        filename = va_name
     return version, filename, size, digest
 
 
@@ -310,7 +316,7 @@ def install_release(release, current_dir, progress=lambda text: None, root=None,
         tree = _unpack(zip_path, working)
         # Public builds can omit the locally supplied native CV1 library.
         relative = Path('_internal/assets/station-cad')
-        for name in ('cv1.vtmodels.gz', 'cv1-parts.zip', 'installation-a4.slddrt', 'catalog.zip'):
+        for name in ('cv1.vtmodels.gz', 'cv1-parts.zip', 'installation-a4.slddrt', 'catalog.zip', 'mounted-lights.zip'):
             local = current_dir / relative / name
             packaged = tree / relative / name
             if local.is_file() and not packaged.exists():

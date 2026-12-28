@@ -29,6 +29,7 @@ from engine import (Asset, Settings, SynthesisError, VERSION, PRODUCT_NAME, PROD
 from pool import (PoolEntry, MAX_POOL_ENTRIES, choose_sample, generate_pool_batch,
                   save_pool_recipe, load_pool_recipe)
 from ui_controls import ModeStrip
+from glue_ui import GluePanel
 
 IMAGE_FILTER = "灰度 / RGB 图 (*.bmp *.png *.tif *.tiff);;所有文件 (*)"
 
@@ -575,6 +576,10 @@ class MainWindow(QMainWindow):
             return column
 
         left = control_page('图片素材')
+        self.source_mode = ModeStrip()
+        self.source_mode.addItem('NG 素材迁移','ng')
+        self.source_mode.addItem('AI 缺陷生成','ai')
+        left.addWidget(self.source_mode)
 
         group = QGroupBox("OK 底图")
         g = QVBoxLayout(group)
@@ -596,6 +601,7 @@ class MainWindow(QMainWindow):
         left.addWidget(group)
 
         group = QGroupBox("NG 缺陷素材")
+        self.ng_group = group
         g = QVBoxLayout(group)
         row = QHBoxLayout()
         self.add_ng_btn = self.button("添加 NG 图", self.open_ng)
@@ -622,10 +628,14 @@ class MainWindow(QMainWindow):
         self.asset_thumb.setStyleSheet("background: #e5ebf2; border-radius: 5px; color: #53647a;")
         g.addWidget(self.asset_thumb)
         left.addWidget(group)
+        self.ai = GluePanel(self)
+        left.addWidget(self.ai)
+        self.ai.hide()
 
         left.addStretch()
         left = control_page('生成范围')
         group = QGroupBox("当前 NG 的允许区域")
+        self.roi_group = group
         g = QVBoxLayout(group)
         self.ng_roi_btn = self.button("在 NG 上框生成范围", self.begin_ng_roi)
         g.addWidget(self.ng_roi_btn)
@@ -651,6 +661,7 @@ class MainWindow(QMainWindow):
         self.source_guide_check.toggled.connect(self.refresh_spatial_guides)
         g.addWidget(self.source_guide_check)
         legend = QLabel("绿色框：生成范围。蓝色虚框：原缺陷位置。")
+        self.ng_legend = legend
         legend.setWordWrap(True)
         legend.setObjectName("Subtle")
         g.addWidget(legend)
@@ -866,6 +877,7 @@ class MainWindow(QMainWindow):
             control.valueChanged.connect(self.invalidate_preview)
         self.method.currentIndexChanged.connect(self.invalidate_preview)
         self.class_name.textChanged.connect(self.invalidate_preview)
+        self.source_mode.currentIndexChanged.connect(self.switch_source)
 
         for text, shortcut, callback in [("打开 OK 图", "Ctrl+O", self.open_ok),
                 ("保存配方", "Ctrl+S", self.save_current_recipe),
@@ -874,6 +886,35 @@ class MainWindow(QMainWindow):
             action.setShortcut(shortcut)
             action.triggered.connect(callback)
             self.addAction(action)
+
+    def switch_source(self,index):
+        ai = index == 1
+        current=(self.roi,self.roi_origin,list(self.rois),self.selected_roi_index)
+        if ai:
+            self.material_ranges=current
+            # AI 范围属于 OK 底图，首次进入时不能沿用当前 NG 素材的局部约束。
+            target = getattr(self, 'glue_ranges', ((0., 0., 1., 1.), '全图', [], -1))
+        else:
+            self.glue_ranges=current
+            target=self.material_ranges
+        self.roi,self.roi_origin,self.rois,self.selected_roi_index=target
+        self.last_annotation_deletion=None
+        self.ai.setVisible(ai)
+        if ai:
+            self.ai.refresh_module()
+        self.ng_group.setVisible(not ai)
+        self.controls.setTabEnabled(2,not ai)
+        self.tabs.setTabEnabled(1,not ai)
+        self.tabs.setCurrentIndex(0)
+        for widget in (self.ng_roi_btn,self.source_guide_check,self.ng_legend,self.save_btn,self.load_btn):
+            widget.setVisible(not ai)
+        self.roi_group.setTitle('OK 底图允许区域' if ai else '当前 NG 的允许区域')
+        self.preview_result=None
+        self.preview_canvas.set_empty('点击生成预览，检查胶滴形态和位置。' if ai else '完成底图与缺陷圈选后，点击「生成预览」。')
+        self.refresh_spatial_guides()
+        self.invalidate_preview()
+        self.notify('导入 OK 图，框选允许区域后生成胶滴。未框选时使用全图。' if ai
+                    else '请打开 NG 图并圈选缺陷素材。')
 
     def _canvas_tab(self, name, canvas, modes, hint):
         tab = CanvasTab()
@@ -1077,7 +1118,8 @@ class MainWindow(QMainWindow):
         if self.ok_paths:
             self.ok_list.setCurrentRow(self.ok_list.count()-1)
         self.refresh_quantity_plan()
-        self.notify("；".join(rejected[:3]) if rejected else f"已导入 {len(self.ok_paths)} 张 OK 底图。请打开 NG 图并圈选缺陷。", bool(rejected))
+        tip='可直接生成或在 OK 图上框选范围。' if self.ai.active else '请打开 NG 图并圈选缺陷。'
+        self.notify("；".join(rejected[:3]) if rejected else f"已导入 {len(self.ok_paths)} 张 OK 底图。"+tip, bool(rejected))
 
     def open_ok(self):
         if self.is_busy():
@@ -1146,6 +1188,8 @@ class MainWindow(QMainWindow):
             self.add_ng(paths)
 
     def _stash_ng(self):
+        if self.ai.active:
+            return
         if 0<=self.current_ng_index<len(self.ng_documents):
             doc=self.ng_documents[self.current_ng_index]
             doc.asset,doc.roi,doc.roi_origin=self.asset,tuple(self.roi),self.roi_origin
@@ -1165,6 +1209,7 @@ class MainWindow(QMainWindow):
     def add_ng(self, paths):
         if self.is_busy():
             return
+        self.source_mode.setCurrentIndex(0)
         self._stash_ng()
         existing={os.path.normcase(doc.path):i for i,doc in enumerate(self.ng_documents)}
         rejected=[];last=None
@@ -1242,6 +1287,8 @@ class MainWindow(QMainWindow):
         return box.clickedButton() is yes
 
     def _ng_name(self):
+        if self.ai.active:
+            return "AI 胶滴"
         if 0 <= self.current_ng_index < len(self.ng_documents):
             return Path(self.ng_documents[self.current_ng_index].path).name
         return "当前 NG"
@@ -1448,7 +1495,8 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(0)
         self.ok_mode_picker.setCurrentIndex(self.ok_mode_picker.findData('rectangle'))
         self.ok_canvas.set_mode('rectangle')
-        self.notify("在 OK 上拖动绿色矩形调整生成范围，蓝色虚框仅作原缺陷位置参考。")
+        self.notify("在 OK 图上拖动框选胶滴允许区域，可连续添加多个范围。" if self.ai.active
+                    else "在 OK 上拖动绿色矩形调整生成范围，蓝色虚框仅作原缺陷位置参考。")
 
     def on_ng_selection(self, points):
         if self.ng_selection_kind == 'roi':
@@ -1574,7 +1622,7 @@ class MainWindow(QMainWindow):
                     ng.set_guide(f'roi-{index}',self._roi_box(region,ng.image.size),'#39dbc4',False)
             if self.ng_selection_kind == 'roi' and self._has_full_ng():
                 ng.set_selection([] if full else self._roi_points(regions[-1],ng.image.size))
-        provenance = self.asset.provenance if self.asset is not None and self.source_guide_check.isChecked() else {}
+        provenance = self.asset.provenance if not self.ai.active and self.asset is not None and self.source_guide_check.isChecked() else {}
         for canvas in (ok,ng):
             box = self._source_box(provenance,canvas.image.size) if canvas.image is not None else None
             if canvas == ng and not self._has_full_ng():
@@ -1604,7 +1652,7 @@ class MainWindow(QMainWindow):
             text += f"\nOK 范围：({l:.0f}, {t:.0f}) → ({r:.0f}, {b:.0f}) px"
         else:
             text += " · 已记录比例，导入 OK 后显示映射范围"
-        self.roi_info.setText(text.replace('当前：','当前NG：',1))
+        self.roi_info.setText(text if self.ai.active else text.replace('当前：','当前NG：',1))
 
     def sync_glue_mode(self, *_):
         mode = self.method.currentData()
@@ -1644,11 +1692,12 @@ class MainWindow(QMainWindow):
         def value(widget):
             return self.recipe_values.get(widget, widget.value())
 
+        roi,rois=(self.material_ranges[0],self.material_ranges[2]) if self.ai.active else (self.roi,self.rois)
         s = Settings(mode=self.method.currentData(), scale_min=value(self.scale_min), scale_max=value(self.scale_max),
             strength_min=value(self.strength_min), strength_max=value(self.strength_max),
             rotation=value(self.rotation), feather=value(self.feather), reference_gray=0 if self.auto_reference.isChecked() else value(self.reference),
-            samples_per_ok=self.samples.value(), seed=self.seed.value(), class_name=self.class_name.text(), roi=self.roi,
-            total_samples=self.batch_total.value() if self.quantity_mode.currentData()=='total' else 0,rois=tuple(self.rois),
+            samples_per_ok=self.samples.value(), seed=self.seed.value(), class_name=self.class_name.text(), roi=roi,
+            total_samples=self.batch_total.value() if self.quantity_mode.currentData()=='total' else 0,rois=tuple(rois),
             export_vt_xml=self.vt_xml_check.isChecked(), output_suffix=self.output_suffix.text())
         s.validate()
         return s
@@ -1724,6 +1773,20 @@ class MainWindow(QMainWindow):
         if self.is_busy():
             return
         try:
+            if self.ai.active:
+                if self.ok_canvas.image is None:
+                    raise SynthesisError('请先导入 OK 底图。')
+                job,s = self.ai.plan()
+                base = self.ok_canvas.image.copy()
+                self.seed_offset = self.seed_offset+1 if next_sample else 0
+                seed=s.seed+self.seed_offset
+                def run_ai(worker):
+                    job.allowed(base,s)
+                    with job:
+                        return with_retries(lambda key:job.make(base,s,key),seed)
+                self.notify('正在加载 CUDA 胶滴模型并生成预览…')
+                self._start(run_ai,self.on_preview)
+                return
             entries=self.ready_entries()
             if not entries or self.ok_canvas.image is None:
                 raise SynthesisError("请先导入 OK 底图，并在 NG 图上圈选缺陷素材。")
@@ -1754,6 +1817,10 @@ class MainWindow(QMainWindow):
         self.refresh_overlay()
         retried = f"（种子 {record['sample_seed']} 放不下，第 {record['seed_retries']} 次换用备用种子）" if record.get('seed_retries') else ""
         self.preview_info.setText(f"{image.width} × {image.height} · 种子 {record['seed']}{retried}")
+        if record.get('mode')=='ai-glue-v1':
+            self.preview_info.setToolTip(record['device'])
+            self.notify(f"AI 胶滴 · {record['device']} · 修改 {record['changed_pixel_count']:,} 像素。请检查范围与标注。")
+            return
         donor=record.get('pool_entry_name','当前素材')
         self.preview_info.setToolTip(f"NG来源：{donor}")
         self.notify(f"预览完成：NG「{donor[:24]}」，修改 {record['changed_pixel_count']:,} 像素。请检查后再批量导出。")
@@ -1775,10 +1842,16 @@ class MainWindow(QMainWindow):
         if self.is_busy():
             return
         try:
-            entries=self.ready_entries()
-            if not entries or not self.ok_paths:
-                raise SynthesisError("请先导入 OK 底图并圈选 NG 缺陷。")
-            s = self.settings()
+            job=None
+            if self.ai.active:
+                if not self.ok_paths:
+                    raise SynthesisError('请先导入 OK 底图。')
+                job,s=self.ai.plan()
+            else:
+                entries=self.ready_entries()
+                if not entries or not self.ok_paths:
+                    raise SynthesisError("请先导入 OK 底图并圈选 NG 缺陷。")
+                s = self.settings()
             out = self.output_path.text().strip()
             if not out:
                 self.choose_output()
@@ -1789,6 +1862,15 @@ class MainWindow(QMainWindow):
             self.progress.setValue(0)
             self.export_info.setText("正在检查底图格式与素材是否能放入选区…")
             paths = list(self.ok_paths)
+            if job:
+                def batch(worker):
+                    with job:
+                        return generate_batch(paths,None,s,out,worker.progress.emit,
+                                              worker.isInterruptionRequested,generator=job)
+                self.export_info.setText('正在加载 GPU 模型…')
+                self.notify('AI 批量生成中，停止后保留已完成的图片。')
+                self._start(batch,self.on_batch,True)
+                return
             self.notify("批次生成中；取消会保留已经完成的样本。")
             self._start(lambda worker: generate_pool_batch(paths, entries, s, out,
                         progress=worker.progress.emit, cancelled=worker.isInterruptionRequested), self.on_batch, True)
@@ -1824,6 +1906,9 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self.last_run))
 
     def save_current_recipe(self):
+        if self.ai.active:
+            self.notify('AI 生成参数随批次保存在 ai-settings.json 中。')
+            return
         if self.is_busy():
             return
         try:
@@ -1890,6 +1975,7 @@ class MainWindow(QMainWindow):
         self.apply_recipe(path)
 
     def apply_recipe(self, path, *, workspace=False):
+        self.source_mode.setCurrentIndex(0)
         try:
             entries, s, paths, pending = load_pool_recipe(path, workspace=workspace)
             self.last_annotation_deletion = None
@@ -1984,6 +2070,8 @@ def main():
     parser.add_argument("--recipe", help="启动时加载配方")
     parser.add_argument("--script-tool", action='store_true',help='启动后打开脚本生成与测试')
     parser.add_argument("--camera-tool", action='store_true',help='启动后打开相机参数')
+    parser.add_argument("--ai-glue", action='store_true',help='启动后打开 AI 缺陷生成')
+    parser.add_argument("--station-lights", action='store_true', help='启动后打开工位模型库的线光分类')
     args = parser.parse_args()
     if sys.platform == 'win32' and getattr(sys, 'frozen', False):
         # Give the VA window its own taskbar identity without changing existing pins.
@@ -2001,6 +2089,14 @@ def main():
     app.setFont(QFont("Microsoft YaHei UI", 10))
     from toolbox import ToolboxWindow
     window = ToolboxWindow()
+    if args.station_lights:
+        from station_cad import ORIGINAL_LIGHTS
+        station = window.station
+        if station.model_library and all(k in station.model_library.models for k in ORIGINAL_LIGHTS):
+            # Use the native pair as the initial view. Saved work still takes precedence.
+            station._set_diagram(station.model_library.original_lights())
+            station.scene.clearSelection()
+            station.show_guides.setChecked(True)
     window.show()
     window.workspace.restore(window, skip_defect=bool(args.ok or args.ng or args.recipe))
     QTimer.singleShot(900, window, window.start_pet)
@@ -2018,6 +2114,18 @@ def main():
             QTimer.singleShot(0, lambda: window.defect.add_ng(args.ng))
     if args.script_tool:window.select_page(2)
     if args.camera_tool:window.select_page(3)
+    if args.ai_glue:
+        window.select_page(1)
+        QTimer.singleShot(0,lambda:window.defect.source_mode.setCurrentIndex(1))
+    if args.station_lights:
+        window.select_page(6)
+        station = window.station
+        index = station.stock_category.findText('特殊光源装配')
+        if index < 0:
+            index = station.stock_category.findText('条形光')
+        if index >= 0:
+            station.stock_category.setCurrentIndex(index)
+        station.palette_modes.setCurrentIndex(1)
     return app.exec()
 
 

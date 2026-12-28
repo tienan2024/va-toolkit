@@ -21,7 +21,7 @@ from vt_file_menu import update_converted_annotations
 from vt_xml import write_vt_xml
 import glue_synthesis
 
-VERSION = "8.3.0"
+VERSION = "8.4.0"
 PRODUCT_NAME = "VA Toolkit"
 PRODUCT_TITLE = PRODUCT_NAME + " · 视觉与自动化工具箱"
 DEFAULT_OUTPUT_SUFFIX = "_制作缺陷"
@@ -569,9 +569,9 @@ def batch_output_root(output_root):
     return root
 
 
-def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
+def generate_batch(ok_paths: list[str], asset: Asset | None, settings: Settings,
                    output_root: str, progress: Callable | None = None,
-                   cancelled: Callable | None = None) -> dict:
+                   cancelled: Callable | None = None, *, generator=None) -> dict:
     settings.validate()
     root = batch_output_root(output_root)
     if not ok_paths:
@@ -588,15 +588,22 @@ def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
         if cancelled and cancelled():
             return {"status": "cancelled", "completed": 0, "total": total, "run_dir": None}
         check = load_image(p)
-        with_retries(lambda seed: synthesize(check, asset, settings, seed), settings.seed)
+        if generator is not None:
+            generator.allowed(check,settings)
+        else:
+            with_retries(lambda seed: synthesize(check, asset, settings, seed), settings.seed)
     root.mkdir(parents=True, exist_ok=True)
     run = root / ("run_" + datetime.now().astimezone().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6])
     run.mkdir(exist_ok=False)
     for name in ("images", "masks", "annotations"):
         (run/name).mkdir()
-    asset.pixels.save(run/"defect_asset.png")
-    asset.mask.save(run/"defect_asset_mask.png")
-    save_recipe(run/"recipe.json", asset, settings, [str(p) for p in resolved])
+    if generator is None:
+        asset.pixels.save(run/"defect_asset.png")
+        asset.mask.save(run/"defect_asset_mask.png")
+        save_recipe(run/"recipe.json", asset, settings, [str(p) for p in resolved])
+    else:
+        write_json(run/"ai-settings.json",dict(**generator.config(),seed=settings.seed,
+                   roi=settings.roi,rois=settings.rois,class_name=settings.class_name))
     done = 0
     summary = {"schema": SCHEMA, "tool_version": VERSION, "status": "running", "completed": 0,
                "total": total, "run_dir": str(run), "synthetic": True,
@@ -616,7 +623,11 @@ def generate_batch(ok_paths: list[str], asset: Asset, settings: Settings,
                         summary["status"] = "cancelled"
                         return summary
                     sample_seed = settings.seed + done
-                    output, mask, record = with_retries(lambda seed: synthesize(base, asset, settings, seed), sample_seed)
+                    def make(seed):
+                        if generator is not None:
+                            return generator.make(base,settings,seed)
+                        return synthesize(base,asset,settings,seed)
+                    output, mask, record = with_retries(make, sample_seed)
                     summary["retried_samples"] += "seed_retries" in record
                     name, paths = sample_output_paths(base_path, done + 1, settings)
                     record.update(source_ok=str(base_path), split_group=str(base_path), **paths)

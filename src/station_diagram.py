@@ -84,18 +84,6 @@ def make_part(kind, name=None, origin=None, *, tilt=0, yaw=0):
     return Part(uuid4().hex, kind, name or title, *(origin or default_origin), *size, yaw, tilt)
 
 
-def sample_diagram():
-    return Diagram('线扫检测工位 · 布置示例', (
-        make_part('material', '产品 / 料带'),
-        make_part('roller', '进料滚筒', (-190, 0, -58)),
-        make_part('roller', '出料滚筒'),
-        make_part('mount', '相机支架', (155, 132, 100)),
-        make_part('bar', '前侧条光', (-92, 0, 117), tilt=38),
-        make_part('bar', '后侧条光', (92, 0, 117), tilt=38, yaw=180),
-        make_part('camera', '线扫相机'),
-    ))
-
-
 def _valid_text(value, limit):
     return (isinstance(value, str) and 1 <= len(value.strip()) <= limit
             and len(value) <= limit and value.isprintable())
@@ -221,8 +209,15 @@ def save_diagram(path, diagram):
             temporary.unlink(missing_ok=True)
 
 
+def front_view(parts):
+    # CV1 is anchored to the -Y wall. Stand in the +Y aisle, as in the SW drawing.
+    return 'aisle' if any(p.model_id in ('cv1.machine', 'cv1.bracket') for p in parts) else 'side'
+
+
 def project(point, view):
     x, y, z = point
+    if view == 'aisle':
+        return -x, -z
     if view == 'side':
         return x, -z
     if view == 'top':
@@ -233,6 +228,8 @@ def project(point, view):
 def unproject(point, view, origin):
     """Drag in the displayed plane and preserve the coordinate orthogonal to it."""
     u, v = point
+    if view == 'aisle':
+        return -u, origin[1], -v
     if view == 'side':
         return u, origin[1], -v
     if view == 'top':

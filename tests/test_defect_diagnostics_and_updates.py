@@ -102,6 +102,22 @@ class PortableUpdateTests(SignedReleaseTests):
         with patch('update_service._read', side_effect=[manifest, self.key.sign(manifest)]):
             return select_release({'tag_name': f'v{version}', 'assets': assets}, '7.22.10')
 
+    def test_single_va_zip_uses_signed_alias_only_for_identical_payloads(self):
+        from update_service import _verify_manifest
+        payload = self.package()
+        data = json.loads(self.manifest('8.4.0', payload))
+        name = 'VAToolkit-8.4.0-windows-x64.zip'
+        data['portable'] = dict(filename=name, size=len(payload), sha256=data['sha256'])
+        raw = json.dumps(data).encode()
+        assets = [dict(name=f, size=n, browser_download_url=f'{RELEASES}/download/v8.4.0/{f}')
+                  for f, n in [('latest.json', len(raw)), ('latest.json.sig', 64), (name, len(payload))]]
+        with patch('update_service._read', side_effect=[raw, self.key.sign(raw)]):
+            result = select_release({'tag_name': 'v8.4.0', 'assets': assets}, '8.3.0')
+        self.assertTrue(result.url.endswith('/' + name))
+        data['portable']['sha256'] = '0' * 64
+        old = json.dumps(data).encode()
+        self.assertEqual(_verify_manifest(old, self.key.sign(old))[1], data['filename'])
+
     def test_github_refuses_unsigned_update(self):
         with self.assertRaisesRegex(UpdateError, '签名'):
             select_release({'tag_name': 'v7.22.15', 'assets': []}, '7.22.10')

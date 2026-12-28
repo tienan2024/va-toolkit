@@ -314,7 +314,7 @@ class ToolboxWindow(QMainWindow):
             self.page_description.setText('统一图像尺寸，保持像素比例与左上角坐标。')
         elif index == 1:
             self.page_title.setText('缺陷合成')
-            self.page_description.setText('从真实 NG 素材制作训练补充图，预览后批量导出。')
+            self.page_description.setText('迁移真实 NG 素材或使用 AI 生成胶滴，预览后批量导出。')
         elif index == 2:
             self.page_title.setText('脚本生成与测试')
             self.page_description.setText('打开 SOL → 选择脚本模块 → 修改规则 → 编译并应用到方案。')

@@ -1,4 +1,4 @@
-"""Create a clean portable ZIP plus a compatible OTA ZIP from one verified build."""
+"""Create one portable, OTA-compatible VA Toolkit ZIP from one verified build."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from engine import VERSION
-from update_service import MIRROR_SCHEMA, MANIFEST_FILE, SIGNATURE_FILE, PACKAGE_ROOT, EXE, LEGACY_EXE
+from update_service import MIRROR_SCHEMA, MANIFEST_FILE, SIGNATURE_FILE, PACKAGE_ROOT, EXE
 
 
 def metadata(path):
@@ -28,21 +28,23 @@ def package(folder):
     with TemporaryDirectory(dir=folder) as temporary:
         stage = Path(temporary)
         portable = stage / f'VAToolkit-{VERSION}-windows-x64.zip'
-        ota = stage / f'{PACKAGE_ROOT}-{VERSION}-windows-x64.zip'
-        with ZipFile(portable, 'x', ZIP_DEFLATED) as download, ZipFile(ota, 'x', ZIP_DEFLATED) as update:
+        # 8.3.0 会校验顶层目录及下载路径，但已原生支持 VA 入口。
+        # 保留协议中的名称，手动下载、OTA 和 GitHub 共享一份实际文件。
+        if not (source / EXE).is_file() or not (source / 'VAToolkitCLI.exe').is_file():
+            raise ValueError('Missing VA Toolkit executable')
+        with ZipFile(portable, 'x', ZIP_DEFLATED) as download:
             for path in files:
                 relative = path.relative_to(source)
-                download.write(path, source.name / relative)
-                update.write(path, PACKAGE_ROOT / relative)
-            # Older launchers open the legacy executable literally after installation.
-            update.write(source / EXE, f'{PACKAGE_ROOT}/{LEGACY_EXE}')
-            update.write(source / 'VAToolkitCLI.exe', f'{PACKAGE_ROOT}/VTStudioCLI.exe')
+                if relative.as_posix().casefold() in ('vtstudiotoolbox.exe', 'vtstudiocli.exe'):
+                    raise ValueError('Legacy executable found in the build')
+                download.write(path, PACKAGE_ROOT / relative)
         manual = metadata(portable)
-        manifest = dict(schema=MIRROR_SCHEMA, version=VERSION, **metadata(ota), portable=manual)
-        sums = ''.join(f"{entry['sha256']}  {entry['filename']}\n" for entry in (manual,manifest))
+        alias = f'{PACKAGE_ROOT}-{VERSION}-windows-x64.zip'
+        manifest = dict(manual, filename=alias, schema=MIRROR_SCHEMA, version=VERSION, portable=manual)
+        sums = f"{manual['sha256']}  {manual['filename']}\n"
         (stage / 'SHA256SUMS.txt').write_text(sums, 'ascii')
         (stage / MANIFEST_FILE).write_text(json.dumps(manifest, separators=(',', ':')), 'ascii')
-        for path in (portable, ota, stage / 'SHA256SUMS.txt', stage / MANIFEST_FILE):
+        for path in (portable, stage / 'SHA256SUMS.txt', stage / MANIFEST_FILE):
             path.replace(folder / path.name)
 
 

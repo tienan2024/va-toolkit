@@ -266,6 +266,25 @@ class AppearanceDialog(QDialog):
         updates.addWidget(divider)
         self.library_panel = LibraryPanel(parent.model_updates, self)
         updates.addWidget(self.library_panel)
+        import glue_library
+        ai_row = QHBoxLayout()
+        title = QLabel('AI 缺陷生成')
+        title.setObjectName('Version')
+        ai_row.addWidget(title)
+        ai_state = QLabel()
+        ai_state.setObjectName('Subtle')
+        ai_row.addWidget(ai_state, 1)
+        ai_button = QPushButton('管理 AI 模块')
+        ai_row.addWidget(ai_button)
+        def refresh_ai():
+            ai_state.setText('GPU · '+glue_library.MODULE_VERSION+' 已安装' if glue_library.ready()
+                             else '可选 · 训练、推理和初版权重')
+        def manage_ai():
+            parent.defect.ai.manage(parent=self)
+            refresh_ai()
+        ai_button.clicked.connect(manage_ai)
+        refresh_ai()
+        updates.addLayout(ai_row)
 
         actions = QHBoxLayout()
         intro = QPushButton('项目介绍 ↗')

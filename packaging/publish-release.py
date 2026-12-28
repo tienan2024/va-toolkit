@@ -1,5 +1,6 @@
 """Publish one verified public build to the existing Hangzhou OTA mirror and website."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -47,20 +48,22 @@ def public_build(key):
     require(report['tool_version'] == VERSION and report['status'] == 'passed'
             and report['frozen'] and report['station_cad_library'] is False, 'Public build not verified')
     require(report.get('product_name') == 'VA Toolkit', 'Unexpected product')
-    archive = folder / f'VTStudioToolbox-{VERSION}-windows-x64.zip'
+    alias = f'VTStudioToolbox-{VERSION}-windows-x64.zip'
     portable = folder / f'VAToolkit-{VERSION}-windows-x64.zip'
-    for bundle in (archive, portable):
-        with zipfile.ZipFile(bundle) as z:
-            for name in z.namelist():
-                path = '/' + name.replace(chr(92), '/').lower()
-                require(not any(part in path for part in ('/station-cad/', '/secrets/', '/verification/',
-                    '/diagnostics/', '/.git/', '/outputs/', '/.env')) and not path.endswith(
-                    ('.sol', '.pem', '.key', '.mfs', '.mfa', '.pfx', '.sldprt', '.sldasm', '.slddrw',
-                     '.jks', '.keystore', '.vtmodels.gz', '.slddrt', '.log', '.safetensors', '.ckpt', '.pt', '.pth')),
-                    f'Private asset in public archive: {name}')
+    with zipfile.ZipFile(portable) as z:
+        for name in z.namelist():
+            path = '/' + name.replace(chr(92), '/').lower()
+            require(not any(part in path for part in ('/station-cad/', '/secrets/', '/verification/',
+                '/diagnostics/', '/.git/', '/outputs/', '/.env', '/training/', '/va-glue-')) and not path.endswith(
+                ('.sol', '.pem', '.key', '.mfs', '.mfa', '.pfx', '.sldprt', '.sldasm', '.slddrw',
+                 '.jks', '.keystore', '.vtmodels.gz', '.slddrt', '.log', '.safetensors', '.ckpt', '.pt', '.pth')),
+                f'Private asset in public archive: {name}')
     manifest, sig = folder / MANIFEST_FILE, folder / SIGNATURE_FILE
     raw = manifest.read_bytes()
-    download = json.loads(raw)['portable']
+    meta = json.loads(raw)
+    download = meta['portable']
+    require(meta['filename'] == alias and meta['sha256'] == download['sha256']
+            and meta['size'] == download['size'], 'Expected a single VA Toolkit archive')
     require(download['filename'] == portable.name, 'Wrong portable archive')
     with portable.open('rb') as f:
         verify_stream(f, download['size'], download['sha256'])
@@ -68,10 +71,8 @@ def public_build(key):
         subprocess.run([sys.executable, ROOT / 'packaging/sign-update.py', manifest, '--key', key], check=True)
     require(raw == manifest.read_bytes(), 'Manifest changed during signing')
     version, filename, size, digest = _verify_manifest(raw, sig.read_bytes())
-    require(version == VERSION and filename == archive.name, 'Wrong signed build')
-    with archive.open('rb') as f:
-        verify_stream(f, size, digest)
-    return archive, manifest, sig, size, digest, portable, download
+    require(version == VERSION and filename == portable.name, 'Wrong signed build')
+    return alias, manifest, sig, size, digest, portable, download
 
 
 def site_command(exe, *args):
@@ -106,7 +107,7 @@ def website(exe, download):
 
 
 def publish(args):
-    archive, manifest, sig, size, digest, portable, download = public_build(args.key)
+    alias, manifest, sig, size, digest, portable, download = public_build(args.key)
     try:
         previous = _mirror_release(BASE, '0.0.0')
         require(previous and version_tuple(previous.version) <= version_tuple(VERSION), 'Mirror is ahead')
@@ -134,16 +135,16 @@ def publish(args):
         ssh(f'mkdir -m 700 {stage}; mkdir {stage}/files')
         try:
             if ssh(f'if test -d {target}; then echo exists; fi') != 'exists':
-                print('Uploading', archive.name, size, flush=True)
-                subprocess.run(['scp', *options, archive.name, portable.name, sig.name, HOST + ':' + stage + '/files/'],
-                               cwd=archive.parent, check=True)
-                ssh(f'cd {stage}/files; chmod 644 {archive.name} {portable.name} {sig.name}; '
-                    f'echo "{digest}  {archive.name}" | sha256sum -c -; '
+                print('Uploading', portable.name, size, flush=True)
+                subprocess.run(['scp', *options, portable.name, sig.name, HOST + ':' + stage + '/files/'],
+                               cwd=portable.parent, check=True)
+                ssh(f'cd {stage}/files; ln {portable.name} {alias}; chmod 644 {portable.name} {sig.name}; '
+                    f'echo "{digest}  {alias}" | sha256sum -c -; '
                     f'echo "{download["sha256"]}  {portable.name}" | sha256sum -c -; '
                     f'echo "{sha256(sig.read_bytes()).hexdigest()}  {sig.name}" | sha256sum -c -; '
                     f'mv -Tn {stage}/files {target}')
-            subprocess.run(['scp', *options, manifest.name, HOST + ':' + stage + '/'], cwd=archive.parent, check=True)
-            verify_public(archive.name, sig, size, digest, download)
+            subprocess.run(['scp', *options, manifest.name, HOST + ':' + stage + '/'], cwd=portable.parent, check=True)
+            verify_public(alias, sig, size, digest, download)
             # Compare and swap under a shared release lock. A concurrent publisher wins.
             guard = (f'echo "{sha256(previous.manifest).hexdigest()}  {current}" | sha256sum -c -'
                      if previous else f'test ! -e {current}')
@@ -151,10 +152,10 @@ def publish(args):
                 f'echo "{sha256(raw).hexdigest()}  {stage}/{manifest.name}" | sha256sum -c -; '
                 f'chmod 644 {stage}/{manifest.name}; mv -T {stage}/{manifest.name} {current}')
         finally:
-            ssh(f'rm -f {stage}/{manifest.name} {stage}/files/{archive.name} {stage}/files/{portable.name} {stage}/files/{sig.name}; '
+            ssh(f'rm -f {stage}/{manifest.name} {stage}/files/{alias} {stage}/files/{portable.name} {stage}/files/{sig.name}; '
                 f'if test -d {stage}/files; then rmdir {stage}/files; fi; rmdir {stage}')
     else:
-        verify_public(archive.name, sig, size, digest, download)
+        verify_public(alias, sig, size, digest, download)
     live = _mirror_release(BASE, '0.0.0')
     require(live and live.manifest == raw, 'Check live manifest')
     print('Verified OTA', live.url, live.size, live.digest, flush=True)
@@ -168,11 +169,15 @@ def verify_public(filename, sig, size, digest, download):
     prefix = f'{BASE}/{VERSION}/'
     require(_read(prefix + sig.name, 64, BASE) == sig.read_bytes(), 'Public signature mismatch')
     print('Verifying full HTTPS download', flush=True)
-    for name, count, checksum in ((filename, size, digest),
-                                  (download['filename'], download['size'], download['sha256'])):
+    # Both URLs must work over HTTPS before changing latest.json.
+    def check(name):
         print('Checking', name, flush=True)
         with _get(prefix + name, BASE) as response:
-            verify_stream(response, count, checksum)
+            verify_stream(response, size, digest)
+        print('Verified', name, flush=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(check, (filename, download['filename'])))
 
 
 if __name__ == '__main__':

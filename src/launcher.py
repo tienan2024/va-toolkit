@@ -254,14 +254,15 @@ def verify_package(report_path):
             toolbox.select_page(6)
             station = toolbox.station
             app.processEvents()
-            if not toolbox.station_nav.isChecked() or not station.active_item():
+            if not toolbox.station_nav.isChecked() or (station.model_library and not station.active_item()):
                 raise RuntimeError('Station diagram workspace is unavailable')
             if not hasattr(station, 'engineering_action') or not dynamic.Dispatch or not pythoncom.CoInitialize:
                 raise RuntimeError('SolidWorks export entry or Windows COM runtime is unavailable')
-            if station.palette_modes.findData('station') != 0 or station.palette_modes.findData('generic') != 1:
+            if station.palette_modes.findData('station') != 0 or station.palette_modes.findData('models') != 1:
                 raise RuntimeError('Station part library sections are unavailable')
             report['station_cad_library'] = False
-            report['station_stock_count'] = sum(bool(m.category) for m in station.models.values())
+            report['station_stock_count'] = (sum(bool(m.category) for _, m in station.model_library.palette_models())
+                                             if station.model_library else 0)
             if (BUNDLED / 'cv1.vtmodels.gz').is_file():
                 if not (BUNDLED / 'cv1-parts.zip').is_file():
                     raise RuntimeError('CV1 native parts are missing')
@@ -299,6 +300,18 @@ def verify_package(report_path):
                     raise RuntimeError('CV1 camera did not mate to a compatible guide')
                 station.release_mate()
                 report['station_cad_library'] = True
+            if not station.model_library:
+                from station_diagram import Diagram, make_part
+                if station.scene.parts or station.stock_category.count() or not station.sample_button.isHidden():
+                    raise RuntimeError('Unexpected station placeholders without a CAD library')
+                station._set_diagram(Diagram('TEST_ONLY_station', (make_part('camera'),)))
+            from station_cad import ORIGINAL_LIGHTS
+            if all(key in station.models for key in ORIGINAL_LIGHTS):
+                if (station.stock_groups.get('特殊光源装配') != list(ORIGINAL_LIGHTS)
+                        or station.stock_groups.get('线光', [])[:2] != list(ORIGINAL_LIGHTS)):
+                    raise RuntimeError('Original light assembly cards unavailable')
+                report['station_original_lights'] = [station.models[key].label for key in ORIGINAL_LIGHTS]
+            selected_id = station.active_item().part.id
             station.fields['z'].setValue(315)
             station.views.setCurrentIndex(station.views.findData('axon'))
             data_path, png_path = root/'TEST_ONLY_station.json',root/'TEST_ONLY_station.png'
@@ -308,8 +321,8 @@ def verify_package(report_path):
             check_mates(diagram, station.models)
             station.export_png(png_path)
             with Image.open(png_path) as rendered:
-                if (next(part.z for part in diagram.parts if part.kind=='camera')!=315 or
-                        rendered.width!=1660 or rendered.height<1100):
+                if (next(part.z for part in diagram.parts if part.id == selected_id)!=315 or
+                        rendered.size != (1660, 1050 + 32 * len(diagram.parts))):
                     raise RuntimeError('Station coordinates or PNG export did not round-trip')
             report['station_diagram_export'] = True
             yy, xx = np.indices((320, 400))
@@ -853,6 +866,23 @@ def verify_package(report_path):
             if after!=(before[0]-50,before[1]-30):
                 raise RuntimeError('Frozen right-button canvas pan failed')
             report['right_button_pan']=True
+        if getattr(sys, 'frozen', False):
+            if (RESOURCE_ROOT/'training').exists() or (RESOURCE_ROOT/'assets/glue.safetensors').exists():
+                raise RuntimeError('GPU module must be distributed separately')
+            report['ai_module_separate'] = True
+        if '--verify-glue' in sys.argv:
+            from glue_ai import DEFAULT_PYTHON,WEIGHTS,GlueJob
+            from engine import Settings
+            from glue_ui import Training
+            toolbox.select_page(1)
+            toolbox.defect.source_mode.setCurrentIndex(1)
+            dialog=Training(toolbox.defect.ai)
+            report['glue_history']=len(dialog.samples)
+            dialog.close()
+            with GlueJob(DEFAULT_PYTHON,WEIGHTS,96,1.) as generator:
+                _,_,rec=generator.make(Image.new('L',(128,128),190),Settings(class_name='胶滴'),1234)
+                report['glue_gpu']=rec['device']
+                report['glue_pixels']=rec['changed_pixel_count']
         toolbox.close()
         report['status'] = 'passed'
     except Exception:

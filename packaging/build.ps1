@@ -53,7 +53,7 @@ foreach ($name in '使用说明.md', 'README.md') {
 $docFolder = Join-Path $vtPortableFolder 'docs'
 New-Item -ItemType Directory -Path $docFolder -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $projectRoot 'docs') -File |
-    Where-Object { $_.Name -match '^\d{2}-.*\.md$' -or $_.Name -in @('使用说明.md', 'AI胶滴生成.md', '8.4.0.md') } |
+    Where-Object { $_.Name -match '^\d{2}-.*\.md$' -or $_.Name -in @('使用说明.md', 'AI胶滴生成.md', '8.4.0.md', '8.5.0.md') } |
     Copy-Item -Destination $docFolder -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'examples') -Destination $vtPortableFolder -Recurse -Force
 $vtLegacyDocFolder = Join-Path $vtPortableFolder 'legacy'

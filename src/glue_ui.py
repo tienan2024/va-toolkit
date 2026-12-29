@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QFileDialog,QFormLayo
 
 from engine import Settings
 import glue_library
+from glue_contract import model_kind
 from glue_manager import Manager
 from glue_ai import DEFAULT_PYTHON, LOCAL, INITIAL, WEIGHTS, GlueJob, worker_args
 from theme import theme_color,widget_theme
@@ -47,10 +48,10 @@ def paths():
 
 class GluePanel(QGroupBox):
     def __init__(self,host):
-        super().__init__('AI 胶滴 · GPU')
+        super().__init__('AI 缺陷生成 · GPU')
         self.host=host
         outer=QVBoxLayout(self)
-        self.hint=label('按需下载训练与生成模块，含卫品胶滴初版权重。运行需要 CUDA 版 PyTorch。')
+        self.hint=label('离线安装 va-defects-1.1.0.zip 后可选胶滴或接头。运行需要 CUDA 版 PyTorch。')
         outer.addWidget(self.hint)
         self.manage_button=host.button('下载 AI 模块',self.manage)
         outer.addWidget(self.manage_button)
@@ -58,37 +59,100 @@ class GluePanel(QGroupBox):
         outer.addWidget(self.options)
         layout=QFormLayout(self.options)
         layout.setContentsMargins(0,0,0,0)
+        self.form = layout
+        self.kind = QComboBox()
+        self.kind.addItem('胶滴', 'glue')
+        self.kind.addItem('接头 · 长条', 'joint')
+        layout.addRow('缺陷类型', self.kind)
         self.models=QComboBox()
         self.models.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.models.setMinimumContentsLength(9)
-        self.models.addItem('卫品胶滴 · 初版 1.0.0',str(WEIGHTS))
+        self.selected = {}
+        self.extra_models = {'glue': [], 'joint': []}
         for model in sorted(glue_library.MODELS.glob('VA-*.safetensors')):
-            self.models.addItem(model.stem,str(model))
-        self.models.currentIndexChanged.connect(host.invalidate_preview)
+            try:
+                self.extra_models[model_kind(glue_library.bounded_read(model))].append(model)
+            except (OSError, ValueError):
+                continue
+        self.models.currentIndexChanged.connect(self.model_changed)
         layout.addRow('模型',row(self.models,host.button('载入',self.load)))
+        self.output_label = QComboBox()
+        self.output_label.addItems(['接头', '面层接头'])
+        self.direction = QComboBox()
+        self.direction.addItems(['横向', '纵向'])
+        self.length = spin(16,8192,512)
+        self.band = spin(8,1024,48)
+        for w in (self.length, self.band):
+            w.setSuffix(' px')
+            w.valueChanged.connect(host.invalidate_preview)
+        for w in (self.direction, self.output_label):
+            w.currentIndexChanged.connect(host.invalidate_preview)
+        for name, w in [('输出类别', self.output_label), ('延伸方向', self.direction),
+                        ('接头长度', self.length), ('接头带宽', self.band)]:
+            layout.addRow(name,w)
         self.side=spin(8,1024,128)
         self.side.setSuffix(' px')
         self.gain=host.decimal(.1,3,1,.05)
         self.gain.setDecimals(2)
         self.gain.setSuffix(' ×')
         self.seed=spin(0,2147483647,1234)
-        for title,w in [('生成窗口',self.side),('胶滴浓度',self.gain),('随机种子',self.seed)]:
+        for title,w in [('生成窗口',self.side),('合成强度',self.gain),('随机种子',self.seed)]:
             layout.addRow(title,w)
             w.valueChanged.connect(host.invalidate_preview)
-        layout.addRow(label('仅需 OK 底图。窗口包含周围底纹，胶滴小于窗口。每张随机放置一处。'))
+        self.tip = label('')
+        layout.addRow(self.tip)
         self.monitor=host.button('训练与监看',self.open_monitor)
         layout.addRow(row(host.button('框选范围',host.begin_ok_roi),self.monitor))
         self.python=paths().value('python',DEFAULT_PYTHON)
-        self.run_dir=Path(paths().value('run',str(INITIAL)))
-        if not self.run_dir.is_dir():
-            self.run_dir=INITIAL
+        self.kind.currentIndexChanged.connect(self.switch_kind)
+        self.previous_kind = None
         self.refresh_module()
 
+    def model_changed(self, *_):
+        self.models.setToolTip(self.models.currentData() or '')
+        if hasattr(self.host,'preview_info'):
+            self.host.invalidate_preview()
+
+    def class_label(self):
+        return self.output_label.currentText() if self.kind.currentData() == 'joint' else '胶滴'
+
+    def key(self, name):
+        # Keep 1.0 history and training directory under their original settings keys.
+        return 'joint/'+name if self.kind.currentData() == 'joint' else name
+
+    def switch_kind(self, *_):
+        kind = self.kind.currentData()
+        joint = kind == 'joint'
+        if self.previous_kind:
+            self.selected[self.previous_kind] = self.models.currentData()
+        self.previous_kind = kind
+        self.models.clear()
+        self.models.addItem('接头 · 基础模型' if joint else '卫品胶滴 · 基础模型',
+                            str(glue_library.MODULE/'joint.safetensors' if joint else
+                                (glue_library.active_module() or glue_library.MODULE)/'glue.safetensors'))
+        for path in self.extra_models[kind]:
+            self.models.addItem(path.parent.name if path.stem == kind else path.stem, str(path))
+        self.models.setCurrentIndex(max(0,self.models.findData(self.selected.get(kind,''))))
+        for w in (self.output_label, self.direction, self.length, self.band):
+            self.form.setRowVisible(w, joint)
+        self.form.setRowVisible(self.side, not joint)
+        self.tip.setText('长度至少为带宽的两倍。框选可出现接头的材料范围。' if joint
+                         else '窗口包含周围底纹，每张生成一处胶滴。')
+        default = LOCAL/'joint-initial' if joint else INITIAL
+        self.run_dir = Path(paths().value(self.key('run'),str(default)))
+        if not self.run_dir.is_dir():
+            self.run_dir = default
+        self.model_changed()
+
     def refresh_module(self):
-        installed=glue_library.ready()
-        self.options.setVisible(installed)
-        self.hint.setVisible(not installed)
-        self.manage_button.setText('模型库与上传' if installed else '下载 AI 模块 / 离线安装')
+        module = glue_library.active_module()
+        self.options.setVisible(bool(module))
+        self.hint.setVisible(module != glue_library.MODULE)
+        self.kind.model().item(1).setEnabled(module == glue_library.MODULE)
+        if module != glue_library.MODULE:
+            self.kind.setCurrentIndex(0)
+        self.switch_kind()
+        self.manage_button.setText('管理 AI 模块与模型' if module else '离线安装 AI 模块')
 
     def manage(self,checked=False,*,parent=None,candidate=None):
         dialog=Manager(self,parent or self,candidate or self.models.currentData())
@@ -100,14 +164,22 @@ class GluePanel(QGroupBox):
         return self.host.source_mode.currentData()=='ai'
 
     def load(self):
-        f,_=QFileDialog.getOpenFileName(self,'选择胶滴权重','','模型 (*.safetensors)')
+        f,_=QFileDialog.getOpenFileName(self,'选择胶滴或接头权重','','模型 (*.safetensors)')
         if f:
-            self.select_model(Path(f))
+            try:
+                self.select_model(Path(f))
+            except (OSError, ValueError) as exc:
+                self.host.notify(str(exc), True)
 
     def select_model(self,path):
+        kind = model_kind(glue_library.bounded_read(path))
+        if kind == 'joint' and glue_library.active_module() != glue_library.MODULE:
+            raise ValueError('接头需要 AI 模块 1.1.0。')
+        self.kind.setCurrentIndex(self.kind.findData(kind))
         i=self.models.findData(str(path))
         if i<0:
-            self.models.addItem(path.parent.name if path.name=='glue.safetensors' else path.stem,str(path))
+            self.extra_models[kind].append(path)
+            self.models.addItem(path.parent.name if path.stem==kind else path.stem,str(path))
             i=self.models.count()-1
         self.models.setCurrentIndex(i)
         self.models.setToolTip(str(path))
@@ -116,11 +188,16 @@ class GluePanel(QGroupBox):
         if not glue_library.ready():
             raise ValueError('请先下载 AI 模块或选择离线安装。')
         h=self.host
-        s=Settings(roi=h.roi,rois=tuple(h.rois),class_name='胶滴',seed=self.seed.value(),
+        s=Settings(roi=h.roi,rois=tuple(h.rois),class_name=self.class_label(),seed=self.seed.value(),
             samples_per_ok=h.samples.value(),total_samples=h.batch_total.value() if h.quantity_mode.currentData()=='total' else 0,
             output_suffix=h.output_suffix.text(),export_vt_xml=h.vt_xml_check.isChecked())
         s.validate()
-        return GlueJob(self.python,self.models.currentData(),self.side.value(),self.gain.value()),s
+        kind = self.kind.currentData()
+        job = GlueJob(self.python,self.models.currentData(),
+                      self.band.value() if kind == 'joint' else self.side.value(),self.gain.value(),
+                      kind=kind, length=self.length.value(), vertical=self.direction.currentIndex()==1)
+        job.dimensions()
+        return job,s
 
     def open_monitor(self):
         dlg=Training(self)
@@ -174,6 +251,10 @@ class Training(QDialog):
     def __init__(self,panel):
         super().__init__(panel)
         self.panel=panel
+        self.kind = panel.kind.currentData()
+        self.enhanced = glue_library.active_module() == glue_library.MODULE
+        self.category = '接头' if self.kind == 'joint' else '胶滴'
+        self.checking = False
         self.setWindowTitle('AI 缺陷生成 · 训练与监看')
         self.resize(1040,660)
         self.proc=QProcess(self)
@@ -191,18 +272,23 @@ class Training(QDialog):
         outer=QVBoxLayout(self)
         outer.setContentsMargins(20,16,20,16)
         outer.setSpacing(12)
-        outer.addWidget(label('卫品胶滴训练','Title'))
+        outer.addWidget(label(self.category+'模型训练','Title'))
         self.inputs=QGroupBox('本地训练')
         form=QFormLayout(self.inputs)
         self.python=QLineEdit(panel.python)
         self.python.setReadOnly(True)
-        self.source=QLineEdit(paths().value('source',''))
-        self.source.setPlaceholderText('包含原图和同名 VT XML，类别为「胶滴」')
+        self.source=QLineEdit(paths().value(panel.key('source'),''))
+        self.source.setPlaceholderText('原图与同名 VT XML · '+('接头、面层接头' if self.kind=='joint' else '胶滴'))
         self.steps=spin(100,20000,2400)
         self.steps.setSingleStep(100)
         self.steps.setSuffix(' 步')
         form.addRow('CUDA 环境',row(self.python,btn('选择 Python',self.pick_python)))
         form.addRow('训练目录',row(self.source,btn('浏览',self.pick_source),self.steps))
+        self.check_button = btn('检查数据',self.inspect_data)
+        self.check_button.setVisible(self.enhanced)
+        self.dataset = label('按原图划分训练和验证，自动排除重复图和重叠标注。')
+        form.addRow('样本分组',row(self.dataset, self.check_button))
+        self.source.textChanged.connect(lambda: self.dataset.setText('目录已更改，可重新检查。'))
         outer.addWidget(self.inputs)
         self.info=label('选择训练图目录或打开已有的训练记录。','Message')
         outer.addWidget(self.info)
@@ -231,7 +317,7 @@ class Training(QDialog):
         preview.addLayout(row(self.sample,self.outline,self.variant))
         images=QHBoxLayout()
         self.tiles=[]
-        for text in ['实拍胶滴','预览底图','模型合成']:
+        for text in ['实拍'+self.category,'预览底图','模型合成']:
             col=QVBoxLayout()
             tile=QLabel('—')
             tile.setFixedSize(158,158)
@@ -299,6 +385,7 @@ class Training(QDialog):
         self.samples=[]
         self.snaps=[]
         self.sample.clear()
+        self.history=[]
         self.curve.history=[]
         self.curve.update()
         self.metrics.clear()
@@ -307,6 +394,27 @@ class Training(QDialog):
         self.desc.clear()
         for tile in self.tiles:
             tile.clear()
+
+    def describe_data(self, counts):
+        text = (f"原图 {counts.get('有效原图',0)} 张 · 训练 {counts.get('train',0)} 处"
+                f" · 验证 {counts.get('val',0)} 处")
+        skipped = [f'{k} {v}' for k,v in counts.items() if v and k not in
+                   ('XML','有效原图','有效标注','train','val')]
+        self.dataset.setText(text + ('\n'+' · '.join(skipped) if skipped else ''))
+
+    def inspect_data(self):
+        try:
+            directory = self.source.text().strip()
+            if not directory or not Path(directory).is_dir():
+                raise ValueError('请先选择原图和同名 XML 所在目录。')
+            cmd = worker_args(self.python.text(),'samples.py')
+            self.checking = True
+            self.stopping = False
+            self.busy(True)
+            self.info.setText('正在检查类别、框选范围和重复原图…')
+            self.proc.start(cmd[0],cmd[1:]+[directory,'--kind',self.kind])
+        except Exception as exc:
+            self.info.setText(str(exc))
 
     def launch(self):
         try:
@@ -318,11 +426,15 @@ class Training(QDialog):
             self.folder.mkdir(parents=True,exist_ok=False)
             self.reset()
             self.stopping=False
-            paths().setValue('source',str(source.resolve()))
+            self.checking = False
+            paths().setValue(self.panel.key('source'),str(source.resolve()))
             self.info.setText('正在检查标注并加载 CUDA 环境…')
             self.status.setText('训练记录保存在 '+self.folder.name)
             self.busy(True)
-            self.proc.start(cmd[0],cmd[1:]+[str(source.resolve()),'--out',str(self.folder),'--steps',str(self.steps.value())])
+            args = [str(source.resolve()),'--out',str(self.folder),'--steps',str(self.steps.value())]
+            if self.enhanced:
+                args.extend(['--kind',self.kind])
+            self.proc.start(cmd[0],cmd[1:]+args)
             self.timer.start()
         except Exception as exc:
             self.info.setText(str(exc))
@@ -331,6 +443,9 @@ class Training(QDialog):
         for item in [self.inputs,self.start,self.open_btn]:
             item.setEnabled(not value)
         self.stop.setEnabled(value)
+        if value:
+            self.use.setEnabled(False)
+            self.upload_btn.setEnabled(False)
 
     def cancel(self):
         self.stopping=True
@@ -338,6 +453,7 @@ class Training(QDialog):
 
     def process_error(self,code):
         if code==QProcess.ProcessError.FailedToStart:
+            self.checking = False
             self.timer.stop()
             self.busy(False)
             self.info.setText('无法启动 CUDA 环境。'+self.proc.errorString())
@@ -346,6 +462,21 @@ class Training(QDialog):
         self.timer.stop()
         self.busy(False)
         log=bytes(self.proc.readAllStandardOutput()).decode('utf8','replace').strip()
+        if self.checking:
+            self.checking = False
+            if self.stopping:
+                self.info.setText('已停止检查。')
+            elif code != 0:
+                self.info.setText('检查失败：'+(log.splitlines() or ['请检查 Python 环境。'])[-1][:200])
+            else:
+                try:
+                    counts = json.loads(log.splitlines()[-1])
+                    self.describe_data(counts)
+                    self.info.setText('检查通过，可开始训练。' if counts.get('有效原图',0)>=2
+                                      else '需要至少两张不同的有效原图，请检查类别和标注。')
+                except (ValueError, IndexError):
+                    self.info.setText('未收到数据检查结果。')
+            return
         self.refresh()
         if code!=0 or self.stopping:
             self.use.setEnabled(False)
@@ -360,13 +491,24 @@ class Training(QDialog):
             return
         super().reject()
 
+    def checkpoint(self):
+        if self.folder == INITIAL:
+            return (glue_library.active_module() or glue_library.MODULE)/'glue.safetensors'
+        return self.folder/(self.kind+'.safetensors')
+
     def apply(self):
-        self.panel.select_model(WEIGHTS if self.folder==INITIAL else self.folder/'glue.safetensors')
-        self.panel.host.notify('已切换到 '+self.folder.name+' 的最佳胶滴模型。')
+        try:
+            if model_kind(glue_library.bounded_read(self.checkpoint())) != self.kind:
+                raise ValueError('权重与当前训练类别不一致。')
+            self.panel.select_model(self.checkpoint())
+        except (OSError, ValueError) as exc:
+            self.info.setText(str(exc))
+            return
+        self.panel.host.notify('已切换到 '+self.folder.name+' 的最佳'+self.category+'模型。')
         self.accept()
 
     def upload(self):
-        self.panel.manage(parent=self,candidate=self.folder/'glue.safetensors')
+        self.panel.manage(parent=self,candidate=self.checkpoint())
 
     def refresh(self):
         try:
@@ -374,6 +516,10 @@ class Training(QDialog):
             if not path.exists():
                 return
             d=json.loads(path.read_text(encoding='utf8'))
+            if d.get('kind','glue') != self.kind:
+                raise ValueError('类别不匹配，请从对应的缺陷类型打开记录。')
+            if 'dataset' in d:
+                self.describe_data(d['dataset'])
             if not self.samples:
                 self.samples=json.loads((self.folder/'samples.json').read_text(encoding='utf8'))
                 for i,s in enumerate(self.samples):
@@ -395,11 +541,11 @@ class Training(QDialog):
             done=d['status']=='done'
             state='已完成' if done else ('训练中' if self.timer.isActive() else '未完成')
             self.info.setText(f"{state}  ·  {last['step']} / {d['steps']} 步    |    {d['device']}    |    张量显存峰值 {d['peak']} MiB    |    {d['seconds']} 秒    |    训练 {d['train']} 处，验证 {d['val']} 处")
-            self.use.setEnabled(done and not self.timer.isActive() and (self.folder==INITIAL or (self.folder/'glue.safetensors').is_file()))
+            self.use.setEnabled(done and not self.timer.isActive() and self.checkpoint().is_file())
             self.upload_btn.setEnabled(self.use.isEnabled() and self.folder!=INITIAL)
             if done:
                 self.panel.run_dir=self.folder
-                paths().setValue('run',str(self.folder))
+                paths().setValue(self.panel.key('run'),str(self.folder))
         except (ValueError,OSError,KeyError,TypeError,IndexError,StopIteration) as exc:
             self.info.setText('训练记录不可用：'+str(exc))
             self.use.setEnabled(False)
@@ -427,7 +573,11 @@ class Training(QDialog):
         display(self.tiles[0],real)
         frame=self.snaps[self.slider.value()]
         self.frame.setText(str(frame['step']))
-        depth=unpack(frame['maps'][self.variant.currentIndex()])/255
+        packed = unpack(frame['maps'][self.variant.currentIndex()])
+        depth = packed/130-.7 if self.kind == 'joint' else packed/255
+        vertical = self.kind == 'joint' and self.panel.direction.currentIndex() == 1
+        if vertical:
+            depth = depth.T
         h=self.panel.host
         base=h.ok_canvas.image
         if base is None:
@@ -437,10 +587,15 @@ class Training(QDialog):
             l,t,r,b=h.roi
             x=int((l+r)*base.width/2)
             y=int((t+b)*base.height/2)
-            k=min(self.panel.side.value(),base.width,base.height)
-            x=max(0,min(base.width-k,x-k//2))
-            y=max(0,min(base.height-k,y-k//2))
-            a=np.asarray(base.crop((x,y,x+k,y+k)).convert('L').resize(depth.shape))
+            w = h = self.panel.side.value()
+            if self.kind == 'joint':
+                w,h = self.panel.length.value(),self.panel.band.value()
+                if vertical:
+                    w,h = h,w
+            w,h = min(w,base.width),min(h,base.height)
+            x=max(0,min(base.width-w,x-w//2))
+            y=max(0,min(base.height-h,y-h//2))
+            a=np.asarray(base.crop((x,y,x+w,y+h)).convert('L').resize(depth.shape[::-1]))
             self.desc.setText('当前 OK 首个范围中心的灰度预览。实拍图仅供对照。')
         display(self.tiles[1],a)
-        display(self.tiles[2],np.rint(a*np.exp(-depth*self.panel.gain.value())))
+        display(self.tiles[2],np.rint(a*np.exp(-depth*self.panel.gain.value())).clip(0,255))

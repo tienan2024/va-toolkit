@@ -16,20 +16,15 @@ import ai_service
 @pytest.fixture
 def module(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[1]
-    weights = root/'assets/glue.safetensors'
-    # The optional module can be tested without copying weights into the source tree.
-    offline = root / 'release' / 'ai' / PACKAGE
-    if weights.exists():
-        initial = weights.read_bytes()
-    elif offline.exists():
-        initial = library.parse_package(offline.read_bytes())[weights.name]
-    else:
-        pytest.skip('private initial weights not installed')
+    offline = root/'release'/'ai'/PACKAGE
+    if not offline.exists():
+        pytest.skip('private GPU package unavailable')
+    initial = library.parse_package(offline.read_bytes())
     with ZipFile(tmp_path/PACKAGE,'w') as z:
         for name in FILES:
-            z.writestr(name,initial if name==weights.name else
+            z.writestr(name,initial[name] if name.endswith('.safetensors') else
                        (root/'training'/name).read_bytes().replace(b'\r\n',b'\n'))
-    monkeypatch.setattr(library,'MODULE',tmp_path/'modules/1.0.0')
+    monkeypatch.setattr(library,'MODULE',tmp_path/'modules'/library.MODULE_VERSION)
     monkeypatch.setattr(library,'MODELS',tmp_path/'user')
     return (tmp_path/PACKAGE).read_bytes()
 

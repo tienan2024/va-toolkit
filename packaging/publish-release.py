@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import time
+from http.client import IncompleteRead
+from urllib.request import Request, build_opener
 import sys
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -16,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from engine import VERSION
 from first_launch import INTRO_URL
-from update_service import (DEFAULT_MIRROR, LEGACY_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, _get, _read,
+from update_service import (_UpdateRedirects, DEFAULT_MIRROR, LEGACY_MIRROR, MANIFEST_FILE, SIGNATURE_FILE, _get, _read,
                             _mirror_release, _verify_manifest, version_tuple)
 
 BASE = DEFAULT_MIRROR
@@ -54,7 +57,7 @@ def public_build(key):
         for name in z.namelist():
             path = '/' + name.replace(chr(92), '/').lower()
             require(not any(part in path for part in ('/station-cad/', '/secrets/', '/verification/',
-                '/diagnostics/', '/.git/', '/outputs/', '/.env', '/training/', '/va-glue-')) and not path.endswith(
+                '/diagnostics/', '/.git/', '/outputs/', '/.env', '/training/', '/va-glue-', '/va-defects-')) and not path.endswith(
                 ('.sol', '.pem', '.key', '.mfs', '.mfa', '.pfx', '.sldprt', '.sldasm', '.slddrw',
                  '.jks', '.keystore', '.vtmodels.gz', '.slddrt', '.log', '.safetensors', '.ckpt', '.pt', '.pth')),
                 f'Private asset in public archive: {name}')
@@ -165,6 +168,49 @@ def publish(args):
     print('Verified website', INTRO_URL)
 
 
+def verify_public_zip(url, size, digest):
+    """Check every byte in order, retrying only incomplete HTTPS ranges on slow links."""
+    require(url.startswith(BASE + '/') and url.startswith('https://'), 'Unexpected public URL')
+    block_size = 4 * 1024 * 1024
+
+    def read_block(first):
+        last = min(size, first + block_size) - 1
+        length = last - first + 1
+        request = Request(url, headers={'User-Agent': 'VAToolkit-Updater',
+                                        'Range': f'bytes={first}-{last}', 'Accept-Encoding': 'identity'})
+        for attempt in range(4):
+            try:
+                client = build_opener(_UpdateRedirects(lambda target: target == url))
+                with client.open(request, timeout=45) as response:
+                    require(response.status == 206 and
+                            response.headers.get('Content-Range') == f'bytes {first}-{last}/{size}' and
+                            response.headers.get('Content-Length') == str(length), 'Unexpected HTTPS range')
+                    data = response.read(length + 1)
+                    if len(data) != length:
+                        raise OSError('Truncated ZIP range')
+                    return data
+            except HTTPError as exc:
+                if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 3:
+                    raise
+            except (OSError, IncompleteRead):
+                if attempt == 3:
+                    raise
+            time.sleep(2 ** attempt)
+        raise RuntimeError('No response from the mirror')
+
+    # map yields in request order. Bound outstanding buffers, including slow first blocks.
+    checksum = sha256()
+    count = 0
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        while count < size:
+            offsets = range(count, min(size, count + 6 * block_size), block_size)
+            for data in pool.map(read_block, offsets):
+                checksum.update(data)
+                count += len(data)
+            print(url.rsplit('/', 1)[1], count, '/', size, flush=True)
+    require(count == size and checksum.hexdigest() == digest, 'Public ZIP size or hash mismatch')
+
+
 def verify_public(filename, sig, size, digest, download):
     prefix = f'{BASE}/{VERSION}/'
     require(_read(prefix + sig.name, 64, BASE) == sig.read_bytes(), 'Public signature mismatch')
@@ -172,8 +218,7 @@ def verify_public(filename, sig, size, digest, download):
     # Both URLs must work over HTTPS before changing latest.json.
     def check(name):
         print('Checking', name, flush=True)
-        with _get(prefix + name, BASE) as response:
-            verify_stream(response, size, digest)
+        verify_public_zip(prefix + name, size, digest)
         print('Verified', name, flush=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:

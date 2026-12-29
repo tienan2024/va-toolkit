@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-from glue_contract import FILES, LIMIT, MODULE_VERSION, PACKAGE, identity, parse_package, validate_weights
+from glue_contract import LEGACY_FILES, FILES, LIMIT, MODULE_VERSION, PACKAGE, identity, parse_package, validate_weights
 from update_service import LEGACY_MIRROR
 
 # AI 模块与工位库走各自的入口，不能拼到软件 OTA 的 /stable 后面。
@@ -24,46 +24,64 @@ def bounded_read(path):
     with Path(path).open('rb') as stream:
         data = stream.read(LIMIT+1)
     if len(data) > LIMIT:
-        raise ValueError('文件过大，请选择卫品胶滴模块或权重。')
+        raise ValueError('文件过大，请选择缺陷模块或权重。')
     return data
 
 
-def ready():
+def _verified(folder, expected):
     try:
-        return (not MODULE.is_symlink() and {p.name for p in MODULE.iterdir()} == FILES.keys()
-                and all(not (MODULE/name).is_symlink() and sha256(bounded_read(MODULE/name)).hexdigest() == digest
-                        for name, digest in FILES.items()))
+        return (not folder.is_symlink() and {p.name for p in folder.iterdir()} == expected.keys()
+                and all(not (folder/name).is_symlink() and sha256(bounded_read(folder/name)).hexdigest() == digest
+                        for name, digest in expected.items()))
     except (OSError, ValueError):
         return False
 
 
+def active_module():
+    # Keep the old single-class installation usable, without mixing its scripts with 1.1.
+    if _verified(MODULE, FILES):
+        return MODULE
+    old = MODULE.with_name('1.0.0')
+    if _verified(old, LEGACY_FILES):
+        return old
+    return None
+
+
+def ready():
+    return active_module() is not None
+
+
 def install(data):
     files = parse_package(data)
-    MODULE.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=MODULE.parent) as tmp:
+    destination = MODULE if 'joint.safetensors' in files else MODULE.with_name('1.0.0')
+    if destination != MODULE and _verified(MODULE, FILES):
+        raise ValueError('已安装新版双模型模块，无需再安装旧版。')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as tmp:
         stage = Path(tmp)/'package'
         stage.mkdir()
         for name, body in files.items():
             (stage/name).write_bytes(body)
-        if ready():
+        if active_module() == destination:
             return
-        backup = MODULE.with_name('damaged-'+uuid4().hex)
-        if MODULE.exists():
-            MODULE.rename(backup)
+        backup = destination.with_name('damaged-'+uuid4().hex)
+        if destination.exists():
+            destination.rename(backup)
         try:
-            stage.rename(MODULE)
+            stage.rename(destination)
         except OSError:
-            if backup.exists() and not MODULE.exists():
-                backup.rename(MODULE)
+            if backup.exists() and not destination.exists():
+                backup.rename(destination)
             raise
 
 
 def uninstall():
     # The module folder is isolated from user-trained weights and runs.
-    if not ready():
+    destination = active_module()
+    if not destination:
         raise ValueError('模块已缺失或损坏，请先修复。')
-    with TemporaryDirectory(dir=MODULE.parent) as tmp:
-        MODULE.rename(Path(tmp)/'removed')
+    with TemporaryDirectory(dir=destination.parent) as tmp:
+        destination.rename(Path(tmp)/'removed')
 
 
 class NoRedirect(HTTPRedirectHandler):

@@ -1,4 +1,4 @@
-import {initMotion} from './motion.js';
+import {initMotion} from './motion.js?v=2';
 
 const get=(id)=>document.getElementById(id);
 const stage=get('rig-stage'), canvas=get('rig-canvas');
@@ -98,13 +98,13 @@ if('IntersectionObserver' in window)new IntersectionObserver(([e])=>{inView=e.is
     chooseMode(mode,false);updateMotionState();
   }catch{fallback();}
 })();
-try{initMotion();}catch{document.querySelectorAll('[data-reveal]').forEach(e=>e.removeAttribute('data-reveal'));document.querySelectorAll('[data-replay-intro]').forEach(e=>e.hidden=true);}
+try{initMotion();}catch{document.querySelectorAll('[data-reveal]').forEach(e=>e.removeAttribute('data-reveal'));}
 
 const tools={
  station:{code:'STATION',title:'布置工位，先看安装空间。',detail:'调整相机与光源的角度、距离和位置，检查光轴与焦点，再导出安装图。',meta:['系统设置中可凭下载码安装工位模型库','原生工程图需要 SolidWorks'],illustration:'station',tag:'STATION LAYOUT',graphic:'相机 / 光源 / 料面'},
  camera:{code:'CAMERA',title:'算清视野，再改相机。',detail:'面阵看视野和 ROI；线扫按材料尺寸和触发参数规划取图。读写设备前可先对比当前参数。',meta:['离线计算不需要 MVS','连接相机需要本机 MVS'],img:'camera.png',alt:'VA Toolkit 相机参数界面'},
  image:{code:'ORIGIN',title:'固定原点，不拉伸图片。',detail:'批量裁边或补边，保持左上角像素对齐；需要时随图保留 XML 标注。',meta:['原图只读','按批次输出文件'],illustration:'image',tag:'CROP OR PAD',graphic:'左上角原点固定'},
- defect:{code:'SYNTHESIS',title:'有缺陷素材，就能扩充样图。',detail:'圈选真实缺陷后，可迁移原素材，也可用胶滴透光率模拟暗斑、保留纤维底纹。灰度图还可试用另行部署的本机 LoRA。检查掩膜后批量导出图片和 VT 标注。',meta:['支持灰度与 RGB','合成图不是实拍'],img:'defect.png',alt:'VA Toolkit 缺陷合成界面'},
+ defect:{code:'SYNTHESIS',title:'把缺陷和标注一起做出来。',detail:'圈选真实 NG 素材迁移到同款 OK 图，或用独立 GPU 模块生成接头与胶滴。训练前先检查重复原图、可用标注和验证集。导出图片、变化掩膜和同名 VT XML。',meta:['灰度 / RGB','AI 生成需独立模块'],img:'defect.png',alt:'VA Toolkit 缺陷合成界面'},
  tablet:{code:'ANNOTATE',title:'用平板的笔，在电脑上标注。',detail:'把常用快捷键放到手边，用 Android 平板在电脑上的 VisionTrain 描边，减少来回切换。',meta:['Windows 接收端','Android 平板与 USB'],illustration:'tablet',tag:'TABLET INPUT',graphic:'笔触 / 多边形 / 快捷键'},
  script:{code:'VISIONMASTER',title:'改脚本，先看哪一位会变。',detail:'点开工具箱内的宠物，告诉她改哪路检测、哪条规则。跟随指针查看对应控件，核对 C# 差异和输出位后决定是否应用到 SOL 副本。',meta:['自然语言需要本机 Codex 和模型服务','支持离线导入修改单','写入副本需要 VM SDK'],img:'script.png',alt:'VA Toolkit VisionMaster 脚本生成与测试界面'},
  shipping:{code:'SHIPPING',title:'按工位理清设备和备料。',detail:'把工位挂到工控机，整理机柜和配件，导出 Excel 发货明细及按规格汇总的备料表。',meta:['Excel 明细','可复用工位预设'],img:'shipping.png',alt:'VA Toolkit 发货清单界面'},
@@ -160,3 +160,8 @@ screen.addEventListener('pointermove',e=>{if(!swipe||swipe.id!==e.pointerId)retu
 screen.addEventListener('pointerup',e=>{if(swipe?.id===e.pointerId){fromPointer(e);swipe=null;}});
 screen.addEventListener('pointercancel',()=>{swipe=null;});
 import('./optics.js').then(({initOptics})=>initOptics(get('optics-widget'))).catch(()=>{});
+
+get('release-version').textContent=document.querySelector('.version').textContent.split(' · ')[0];
+import('./samples.js').then(({initSamples})=>initSamples()).catch(()=>{
+  document.querySelector('.sample-intro .sample-note').textContent='互动样本暂未加载。可拖动对比静态示例，或刷新页面重试。';
+});

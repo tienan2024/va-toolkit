@@ -21,7 +21,7 @@ from vt_file_menu import update_converted_annotations
 from vt_xml import write_vt_xml
 import glue_synthesis
 
-VERSION = "8.4.0"
+VERSION = "8.5.0"
 PRODUCT_NAME = "VA Toolkit"
 PRODUCT_TITLE = PRODUCT_NAME + " · 视觉与自动化工具箱"
 DEFAULT_OUTPUT_SUFFIX = "_制作缺陷"

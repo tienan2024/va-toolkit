@@ -29,20 +29,22 @@ class Manager(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20,16,20,16)
         layout.setSpacing(12)
-        self.controls = QGroupBox('卫品胶滴 · GPU 训练与生成')
+        self.controls = QGroupBox('胶滴与接头 · GPU 训练与生成')
         form = QFormLayout(self.controls)
         layout.addWidget(self.controls)
         self.state = QLabel()
         form.addRow('模块版本', self.state)
         self.token = QLineEdit()
-        self.token.setPlaceholderText('杭州服务器访问码，仅本次使用')
+        self.token.setPlaceholderText('仅在线操作需要，离线安装请留空')
         self.token.setEchoMode(QLineEdit.EchoMode.Password)
         form.addRow('访问码', self.token)
         module = QHBoxLayout()
         self.fetch = button('下载模块', self.fetch_module)
-        self.fetch.setObjectName('Primary')
+        self.fetch.setToolTip('需管理员开通杭州服务并提供访问码')
         module.addWidget(self.fetch)
-        module.addWidget(button('离线安装…', self.offline))
+        local = button('离线安装…', self.offline)
+        local.setObjectName('Primary')
+        module.insertWidget(0,local)
         self.remove = button('卸载模块', self.uninstall)
         module.addWidget(self.remove)
         form.addRow(module)
@@ -90,9 +92,11 @@ class Manager(QDialog):
         self.reset()
 
     def reset(self):
-        installed = library.ready()
-        self.state.setText(MODULE_VERSION + (' · 已安装' if installed else ' · 未安装或需修复'))
-        self.fetch.setEnabled(not installed)
+        current = library.active_module()
+        installed = bool(current)
+        self.state.setText((current.name + (' · 胶滴与接头' if current==library.MODULE else ' · 仅胶滴')) if current
+                           else '未安装 · 请选择 '+PACKAGE)
+        self.fetch.setEnabled(current != library.MODULE)
         self.remove.setEnabled(installed)
         self.models.setEnabled(installed)
         self.submit.setEnabled(installed)
@@ -128,14 +132,25 @@ class Manager(QDialog):
         self.controls.setEnabled(True)
         self.done_button.setEnabled(True)
         self.reset()
-        self.status.setText(error or self.complete(value))
+        # A downloaded model may need a newer module than the one installed.
+        try:
+            self.status.setText(error or self.complete(value))
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
 
     def fetch_module(self):
         token = self.token.text()
         self.start(lambda: library.fetch_module(token),lambda _: '模块已安装，可离线训练和生成。')
 
     def offline(self):
-        name,_ = QFileDialog.getOpenFileName(self,'安装 '+PACKAGE,'','模块包 (*.zip)')
+        if self.panel.host.is_busy():
+            self.status.setText('请等待当前合成任务结束。')
+            return
+        from resource_paths import RESOURCE_ROOT
+        import sys
+        base = Path(sys.executable).parent.parent.parent if getattr(sys,'frozen',False) else RESOURCE_ROOT/'release'
+        local = base/'ai'/PACKAGE
+        name,_ = QFileDialog.getOpenFileName(self,'安装 '+PACKAGE,str(local) if local.is_file() else '','模块包 (*.zip)')
         if name:
             self.start(lambda: library.install(library.bounded_read(name)),lambda _: '离线模块校验通过，已安装。')
 
@@ -164,7 +179,7 @@ class Manager(QDialog):
         self.start(lambda: library.download(row,token),apply)
 
     def pick(self):
-        name,_ = QFileDialog.getOpenFileName(self,'选择已训练的模型',str(library.LOCAL),'胶滴模型 (*.safetensors)')
+        name,_ = QFileDialog.getOpenFileName(self,'选择已训练的模型',str(library.LOCAL),'缺陷模型 (*.safetensors)')
         if name:
             self.file.setText(name)
 

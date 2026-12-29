@@ -910,10 +910,10 @@ class MainWindow(QMainWindow):
             widget.setVisible(not ai)
         self.roi_group.setTitle('OK 底图允许区域' if ai else '当前 NG 的允许区域')
         self.preview_result=None
-        self.preview_canvas.set_empty('点击生成预览，检查胶滴形态和位置。' if ai else '完成底图与缺陷圈选后，点击「生成预览」。')
+        self.preview_canvas.set_empty('点击生成预览，检查缺陷形态和位置。' if ai else '完成底图与缺陷圈选后，点击「生成预览」。')
         self.refresh_spatial_guides()
         self.invalidate_preview()
-        self.notify('导入 OK 图，框选允许区域后生成胶滴。未框选时使用全图。' if ai
+        self.notify('导入 OK 图，框选允许区域后生成缺陷。未框选时使用全图。' if ai
                     else '请打开 NG 图并圈选缺陷素材。')
 
     def _canvas_tab(self, name, canvas, modes, hint):
@@ -1288,7 +1288,7 @@ class MainWindow(QMainWindow):
 
     def _ng_name(self):
         if self.ai.active:
-            return "AI 胶滴"
+            return "AI " + self.ai.class_label()
         if 0 <= self.current_ng_index < len(self.ng_documents):
             return Path(self.ng_documents[self.current_ng_index].path).name
         return "当前 NG"
@@ -1495,7 +1495,7 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(0)
         self.ok_mode_picker.setCurrentIndex(self.ok_mode_picker.findData('rectangle'))
         self.ok_canvas.set_mode('rectangle')
-        self.notify("在 OK 图上拖动框选胶滴允许区域，可连续添加多个范围。" if self.ai.active
+        self.notify("在 OK 图上拖动框选缺陷允许区域，可连续添加多个范围。" if self.ai.active
                     else "在 OK 上拖动绿色矩形调整生成范围，蓝色虚框仅作原缺陷位置参考。")
 
     def on_ng_selection(self, points):
@@ -1784,7 +1784,7 @@ class MainWindow(QMainWindow):
                     job.allowed(base,s)
                     with job:
                         return with_retries(lambda key:job.make(base,s,key),seed)
-                self.notify('正在加载 CUDA 胶滴模型并生成预览…')
+                self.notify('正在加载 CUDA 缺陷模型并生成预览…')
                 self._start(run_ai,self.on_preview)
                 return
             entries=self.ready_entries()
@@ -1817,9 +1817,9 @@ class MainWindow(QMainWindow):
         self.refresh_overlay()
         retried = f"（种子 {record['sample_seed']} 放不下，第 {record['seed_retries']} 次换用备用种子）" if record.get('seed_retries') else ""
         self.preview_info.setText(f"{image.width} × {image.height} · 种子 {record['seed']}{retried}")
-        if record.get('mode')=='ai-glue-v1':
+        if record.get('mode') in ('ai-glue-v1','ai-joint-v1'):
             self.preview_info.setToolTip(record['device'])
-            self.notify(f"AI 胶滴 · {record['device']} · 修改 {record['changed_pixel_count']:,} 像素。请检查范围与标注。")
+            self.notify(f"AI {record['class_name']} · {record['device']} · 修改 {record['changed_pixel_count']:,} 像素。请检查范围与标注。")
             return
         donor=record.get('pool_entry_name','当前素材')
         self.preview_info.setToolTip(f"NG来源：{donor}")

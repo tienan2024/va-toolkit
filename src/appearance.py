@@ -277,7 +277,8 @@ class AppearanceDialog(QDialog):
         ai_button = QPushButton('管理 AI 模块')
         ai_row.addWidget(ai_button)
         def refresh_ai():
-            ai_state.setText('GPU · '+glue_library.MODULE_VERSION+' 已安装' if glue_library.ready()
+            installed = glue_library.active_module()
+            ai_state.setText('GPU · '+(installed.name if installed else '')+' 已安装' if installed
                              else '可选 · 训练、推理和初版权重')
         def manage_ai():
             parent.defect.ai.manage(parent=self)

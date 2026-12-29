@@ -22,13 +22,13 @@
 
 ## 🚀 Quick start
 
-1. Download the **[Windows x64 portable ZIP](https://8.136.193.85:8443/updates/va-toolkit/stable/8.4.0/VAToolkit-8.4.0-windows-x64.zip)** or pick the file starting with `VAToolkit-` from [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest).
+1. Download the **[Windows x64 portable ZIP](https://8.136.193.85:8443/updates/va-toolkit/stable/8.5.0/VAToolkit-8.5.0-windows-x64.zip)** or pick the file starting with `VAToolkit-` from [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest).
 2. Extract the entire archive and run `VTStudioToolbox\VAToolkit.exe`. Keep the `_internal` folder alongside it. The portable build includes Python.
 3. Open **工位示意图** (station layout), select **轴测图** (isometric view) and click a light. Edit the angle or distance along its optical axis. Install the station model library in Settings and load CV1 to try this workflow.
 
 > The optional model library is available under **系统设置 → 工位模型库**. Ask your administrator for a download code for the first installation. Installed models work offline.
 
-Users on 8.2.2 or earlier need a one-time manual upgrade to the new signed channel. Version 8.4.0 adds an optional [GPU glue generator](AI胶滴生成.md) for OK images alongside NG transfer and CPU synthesis. The optional monochrome LoRA workflow requires a separate local runtime and weights.
+Users on 8.2.2 or earlier need a one-time manual upgrade to the new signed channel. Version 8.5.0 adds an optional [GPU joint and glue generator with dataset checks](AI胶滴生成.md) for OK images alongside NG transfer and CPU synthesis. The optional monochrome LoRA workflow requires a separate local runtime and weights.
 
 ## 🧰 Design and commissioning
 

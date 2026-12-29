@@ -9,33 +9,32 @@
 <title>VA Toolkit｜视觉与自动化工具箱</title>
 <link rel="icon" href="./va.png" type="image/png">
 <link rel="stylesheet" href="./style.css">
-<link rel="stylesheet" href="./motion.css">
+<link rel="stylesheet" href="./motion.css?v=2">
 <link rel="stylesheet" href="./optics.css">
-<script type="module" src="./app.js?v=8.4.0"></script>
+<link rel="stylesheet" href="./field.css?v=8.5.0">
+<script type="module" src="./app.js?v=8.5.0"></script>
 </head>
 <body id="top">
 <a class="skip" href="#main">跳到主要内容</a>
 <header class="mast">
  <div class="wrap mast-inner">
   <a class="brand" href="#top" aria-label="VA Toolkit 首页"><img src="./va.png" width="34" height="34" alt=""><span>VA <b>TOOLKIT</b></span></a>
-  <nav aria-label="主要导航"><a href="#lab">工位演示</a><a href="#work">工具实览</a><a href="#samples">样图对比</a></nav>
+  <nav aria-label="主要导航"><a href="#lab">工位演示</a><a href="#samples">AI 缺陷生成</a><a href="#work">七项工具</a></nav>
   <a class="nav-download" href="#start">获取工具箱</a>
  </div>
 </header>
 <main id="main">
- <section class="hero wrap" aria-labelledby="hero-title">
-  <div class="kicker"><i aria-hidden="true"></i> VISION &amp; AUTOMATION TOOLKIT <span>视觉与自动化工具箱</span></div>
-  <div class="hero-type">
-   <h1 id="hero-title">VA <span>TOOLKIT</span><em>.</em></h1>
-   <div class="hero-tag" aria-hidden="true"><span>FIELD SERIES</span><strong>VISION / 01</strong></div>
+ <section class="showcase wrap" id="lab" aria-labelledby="hero-title">
+  <div class="pitch">
+   <div class="kicker"><i aria-hidden="true"></i> VISION &amp; AUTOMATION</div>
+   <h1 id="hero-title">机器视觉工程师的<br><em>现场工具箱</em></h1>
+   <p>用 VA Toolkit 布置相机和光源，计算视野，生成缺陷样本，再把判定逻辑写进 VisionMaster。</p>
+   <div class="pitch-actions">
+    <a class="button acid" data-official-download href="https://8.136.193.85:8443/updates/va-toolkit/stable/8.5.0/VAToolkit-8.5.0-windows-x64.zip">下载 VA Toolkit <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 2v11m-5-5 5 5 5-5M3 13v4h14v-4"/></svg></a>
+    <a class="try" href="#samples">对比接头样图 <span aria-hidden="true">↘</span></a>
+   </div>
+   <div class="platform">Windows x64 <span>·</span> <span id="release-version">便携版</span> <span>·</span> <a href="#start">安装说明</a></div>
   </div>
-  <div class="hero-body">
-   <div><p class="hero-lead">从工位布置，到缺陷判定。</p><p class="hero-desc">搭相机和光源，算清成像，再用样图验证脚本。把现场常用的七种工具，放进同一个工作台。</p></div>
-   <div class="hero-actions"><a class="button acid" href="#lab">体验交互工位</a><button class="text-btn" type="button" data-replay-intro><span class="play" aria-hidden="true"></span>重播开场</button></div>
-  </div>
- </section>
-
- <section class="lab wrap" id="lab" aria-labelledby="lab-label">
   <figure class="lab-figure">
    <div class="stage" id="rig-stage" data-mode="scan">
     <img class="model-poster" draggable="false" src="./rig-fallback.svg" width="1200" height="650" alt="带相机、条形光源、铝型材和传送带的机器视觉工位示意图">
@@ -54,9 +53,35 @@
   <div class="scene-caption" aria-live="polite"><span class="mono muted" id="scene-kicker">03 / VALIDATE</span><div><h2 id="scene-title">把缺陷找出来，再核对判定。</h2><p id="scene-body">光带扫过料面，标出样例缺陷的位置。现场要分开看算法检出、总判断与最终输出。</p></div><div class="scene-readout"><span id="scene-label">演示数据</span><strong id="scene-value">样例：表面污点</strong></div></div>
  </section>
 
+ <section class="samples wrap" id="samples" aria-labelledby="samples-title">
+  <div class="sample-intro">
+   <div class="kicker"><i aria-hidden="true"></i> AI DEFECT LAB</div>
+   <h2 id="samples-title">从一张 OK 图，<br>做出缺陷样本。</h2>
+   <p>拖动分界线对比底纹，切到掩膜核对变化区域。</p>
+   <div class="choose-defect" role="group" aria-label="缺陷类型">
+    <button type="button" data-field="joint" aria-pressed="true" disabled>长条接头</button>
+    <button type="button" data-field="glue" aria-pressed="false" disabled>胶滴</button>
+    <button type="button" id="cycle-field" disabled><span aria-hidden="true">↻</span> 换一张</button>
+   </div>
+   <div class="gain"><label for="field-gain">强度</label><input type="range" min="30" max="200" value="100" step="5" id="field-gain" disabled><output for="field-gain" id="gain-value">1.00 ×</output></div>
+   <dl class="measurements"><div><dt>样本</dt><dd id="field-no">01 / 04</dd></div><div><dt>变化像素</dt><dd id="changed-count">—</dd></div></dl>
+   <p class="sample-note">这里使用人工底纹和模型预生成的缺陷。桌面端另装 AI 模块后，可用自己的 OK 图批量生成并导出 VT XML。请用真实产品验证检测性能。</p>
+  </div>
+  <div class="sample-box">
+   <div class="sample-screen" id="sample-screen" data-view="compare">
+    <img class="sample-base" src="./demo-ok.jpg" width="960" height="640" alt="人工合成示例的正常底图" loading="lazy" draggable="false">
+    <img class="sample-ng" src="./demo-ng.jpg" width="960" height="640" alt="同一样例的缺陷合成图" loading="lazy" draggable="false">
+    <img class="sample-mask" src="./demo-mask.png" width="960" height="640" alt="该示例的缺陷掩膜" loading="lazy" draggable="false">
+    <div class="sample-split" aria-hidden="true"><span>↔</span></div>
+    <div class="sample-screen-labels" aria-hidden="true"><span id="sample-first">合成图</span><span id="sample-second">底图</span></div>
+   </div>
+   <div class="sample-ctrl"><div class="sample-switch" role="group" aria-label="切换样图"><button type="button" disabled data-sample="compare" aria-pressed="true">滑动对比</button><button type="button" disabled data-sample="mask" aria-pressed="false">查看掩膜</button></div><label class="slider"><span>对比分界</span><input type="range" min="0" max="100" value="77" disabled id="sample-range" aria-label="拖动分界线对比底图和合成图"><output id="sample-value" for="sample-range">77%</output></label></div>
+  </div>
+ </section>
+
  <section class="paper" id="work" aria-labelledby="work-title">
   <div class="wrap paper-inner">
-   <div class="section-intro" data-reveal><div class="kicker dark"><i aria-hidden="true"></i> THE WORKBENCH</div><div><h2 id="work-title">七种现场工具。<br>一个工作台。</h2><p>从装配到验收，每一步都有能直接拿来用的工具。</p></div></div>
+   <div class="section-intro" data-reveal><div class="kicker dark"><i aria-hidden="true"></i> THE WORKBENCH</div><div><h2 id="work-title">七项工具，按任务选。</h2><p>点选工具查看界面和使用条件。下方还可试算相机视野。</p></div></div>
    <div class="workbench">
     <div class="tool-list" role="tablist" aria-label="VA Toolkit 功能" aria-orientation="vertical">
      <button type="button" role="tab" id="tab-station" aria-controls="tool-panel" aria-selected="false" tabindex="-1" disabled data-tool="station"><span>01</span>工位示意图<i aria-hidden="true"></i></button>
@@ -76,29 +101,15 @@
   </div>
  </section>
 
- <section class="samples wrap" id="samples" aria-labelledby="samples-title">
-  <div class="section-intro" data-reveal><div class="kicker"><i aria-hidden="true"></i> SAMPLE STUDIO</div><div><h2 id="samples-title">同一张图，<br>看清缺陷怎么加上去。</h2><p>拖动分界线对比底图与合成图，也可以单看缺陷掩膜。</p></div></div>
-  <div class="sample-box">
-   <div class="sample-screen" id="sample-screen" data-view="compare">
-    <img class="sample-base" src="./demo-ok.jpg" width="960" height="640" alt="人工合成示例的正常底图" loading="lazy" draggable="false">
-    <img class="sample-ng" src="./demo-ng.jpg" width="960" height="640" alt="同一样例的缺陷合成图" loading="lazy" draggable="false">
-    <img class="sample-mask" src="./demo-mask.png" width="960" height="640" alt="该示例的缺陷掩膜" loading="lazy" draggable="false">
-    <div class="sample-split" aria-hidden="true"><span>↔</span></div>
-    <div class="sample-screen-labels" aria-hidden="true"><span id="sample-first">合成图</span><span id="sample-second">底图</span></div>
-   </div>
-   <div class="sample-ctrl"><div class="sample-switch" role="group" aria-label="切换样图"><button type="button" disabled data-sample="compare" aria-pressed="true">滑动对比</button><button type="button" disabled data-sample="mask" aria-pressed="false">查看掩膜</button></div><label class="slider"><span>对比分界</span><input type="range" min="0" max="100" value="70" disabled id="sample-range" aria-label="拖动分界线对比底图和合成图"><output id="sample-value" for="sample-range">70%</output></label></div>
-  </div>
-  <p class="sample-note">演示采用人工样图，不是产线实拍或检测效果承诺。</p>
- </section>
-
  <section id="start" class="download-area">
   <div class="wrap download-inner" data-reveal>
    <div class="kicker dark"><i aria-hidden="true"></i> READY FOR THE FIELD</div>
-   <div><h2>打开工作台。</h2><p class="version">8.4.0 便携版 · 解压后运行</p><p>Windows x64，请完整解压到新目录。8.2.2 及更早版本需手动升级一次，此后可在软件内检查更新。工位模型库可在系统设置中凭下载码安装。AI 胶滴生成需另装 GPU 模块和 CUDA 版 PyTorch。</p><p class="req">相机读写需要本机 MVS；向 SOL 应用脚本需要 VisionMaster SDK；原生装配和工程图导出需要 SolidWorks。</p></div>
-   <div class="download-actions"><a class="button solid" data-official-download href="https://8.136.193.85:8443/updates/va-toolkit/stable/8.4.0/VAToolkit-8.4.0-windows-x64.zip">下载 VA Toolkit</a><a class="source-link" href="https://github.com/tienan2024/va-toolkit">查看源码</a></div>
+   <div><h2>安装 VA Toolkit</h2><p class="version">8.5.0 便携版 · 解压后运行</p><p>Windows x64。完整解压到新目录，双击 VAToolkit.exe。8.2.2 及更早版本需手动升级一次，此后可在软件内检查更新。工位模型库可在系统设置中凭下载码安装。</p><details><summary>AI 缺陷生成与训练</summary><p>准备 CUDA 版 PyTorch 环境，在「系统设置 → 管理 AI 模块 → 离线安装」选择独立分发的 va-defects-1.1.0.zip。离线安装无需访问码。公开包不含权重。<a class="guide" href="https://github.com/tienan2024/va-toolkit/blob/main/docs/AI胶滴生成.md">查看训练指南 ↗</a></p></details>
+   <details><summary>相机、脚本与工程图需要哪些软件？</summary><p>相机读写需要本机 MVS，向 SOL 应用脚本需要 VisionMaster SDK，原生装配和工程图导出需要 SolidWorks。</p></details></div>
+   <div class="download-actions"><a class="button solid" data-official-download href="https://8.136.193.85:8443/updates/va-toolkit/stable/8.5.0/VAToolkit-8.5.0-windows-x64.zip">下载 VA Toolkit</a><a class="source-link" href="https://github.com/tienan2024/va-toolkit">查看源码</a></div>
   </div>
  </section>
 </main>
-<footer class="foot"><div class="wrap"><a class="brand" href="#top" aria-label="回到页面顶部"><img src="./va.png" width="28" height="28" alt=""><span>VA <b>TOOLKIT</b></span></a><p>视觉与自动化工具箱</p><div class="foot-links"><a href="https://8.136.193.85:8443/updates/va-toolkit/stable/8.4.0/VAToolkit-8.4.0-windows-x64.zip">下载便携版</a><a href="#top">返回顶部</a></div></div></footer>
+<footer class="foot"><div class="wrap"><a class="brand" href="#top" aria-label="回到页面顶部"><img src="./va.png" width="28" height="28" alt=""><span>VA <b>TOOLKIT</b></span></a><p>视觉与自动化工具箱</p><div class="foot-links"><a href="#start">安装说明</a><a href="#top">返回顶部</a></div></div></footer>
 </body>
 </html>

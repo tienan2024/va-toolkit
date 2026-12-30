@@ -1819,7 +1819,10 @@ class MainWindow(QMainWindow):
         self.preview_info.setText(f"{image.width} × {image.height} · 种子 {record['seed']}{retried}")
         if record.get('mode') in ('ai-glue-v1','ai-joint-v1'):
             self.preview_info.setToolTip(record['device'])
-            self.notify(f"AI {record['class_name']} · {record['device']} · 修改 {record['changed_pixel_count']:,} 像素。请检查范围与标注。")
+            from joint_render import STYLES
+            shape = STYLES.get(record.get('resolved_style'))
+            detail = f" · {shape}" if shape else ""
+            self.notify(f"AI {record['class_name']}{detail} · {record['device']} · 修改 {record['changed_pixel_count']:,} 像素。请检查范围与标注。")
             return
         donor=record.get('pool_entry_name','当前素材')
         self.preview_info.setToolTip(f"NG来源：{donor}")

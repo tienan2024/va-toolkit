@@ -23,11 +23,11 @@
 
 ## 🚀 快速上手
 
-1. 下载 **[Windows x64 便携版](https://8.136.193.85:8443/updates/va-toolkit/stable/8.5.0/VAToolkit-8.5.0-windows-x64.zip)**，也可以从 [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest) 选择以 `VAToolkit-` 开头的 ZIP。
+1. 下载 **[Windows x64 便携版](https://8.136.193.85:8443/updates/va-toolkit/stable/8.5.1/VAToolkit-8.5.1-windows-x64.zip)**，也可以从 [GitHub Releases](https://github.com/tienan2024/va-toolkit/releases/latest) 选择以 `VAToolkit-` 开头的 ZIP。
 2. 完整解压，双击 `VTStudioToolbox\VAToolkit.exe`。保留同目录的 `_internal`，无需另外安装 Python。
 3. 打开 **工位示意图**，切换到「轴测图」，选中一盏条光，直接点击光轴旁的角度或距离修改数值。可先从「系统设置」安装工位模型库，再载入 CV1 体验。
 
-> **[8.5.0 新功能](docs/8.5.0.md)**　[独立 GPU 模块](docs/AI胶滴生成.md) 支持生成长条接头和胶滴，训练前可核对去重与验证集。8.3.0 及更新版本可在默认杭州镜像检查更新。　8.2.2 及更早版本请先手动下载一次，完整解压到新目录。之后使用新的签名更新通道。
+> **[8.5.1 新功能](docs/8.5.1.md)**　[独立 GPU 模块](docs/AI胶滴生成.md) 支持五种接头形态，可调黑度并按选区自动取长。已有 1.1.0 模块可直接使用。8.3.0 及更新版本可在默认杭州镜像检查更新。　8.2.2 及更早版本请先手动下载一次，完整解压到新目录。之后使用新的签名更新通道。
 
 > **工位模型库** 可在「系统设置 → 工位模型库」独立下载或更新。首次安装需管理员提供下载码，安装后可离线使用。详见[模型库使用说明](docs/20-工位示意图.md#模型库下载与更新)。
 

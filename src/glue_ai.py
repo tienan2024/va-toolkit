@@ -1,4 +1,4 @@
-"""GPU glue generation with the same image, ROI and annotation contract as engine."""
+"""GPU glue and splice generation with the same image, ROI and annotation contract as engine."""
 import base64
 import json
 import os
@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from engine import SCHEMA, VERSION, SynthesisError, choice_stream, pixel_roi
+from joint_render import DEFAULT_DARKNESS, STYLES, resolve_style, transmission
 from resource_paths import RESOURCE_ROOT
 from glue_library import LOCAL, MODULE, WEIGHTS, bounded_read, active_module
 from glue_contract import validate_weights, model_kind
@@ -28,11 +29,15 @@ def worker_args(python,script):
 
 
 class GlueJob:
-    def __init__(self,python,weights,side,gain,*,kind='glue',length=512,vertical=False):
+    def __init__(self,python,weights,side,gain,*,kind='glue',length=512,vertical=False,
+                 style='mixed',darkness=DEFAULT_DARKNESS,span=False):
         self.kind = kind
         self.length = length
         self.vertical = vertical
         self.joint = kind == 'joint'
+        self.style = style if self.joint else 'raw'
+        self.darkness = darkness
+        self.span = self.style != 'raw' and span
         self.python,self.weights,self.side,self.gain=python,Path(weights),side,gain
         self.proc=None
 
@@ -86,23 +91,36 @@ class GlueJob:
     def config(self):
         if self.joint:
             return dict(mode='ai-joint-v1',model_sha256=self.digest,device=self.device,
-                        length_px=self.length,band_px=self.side,
+                        length_px=None if self.span else self.length,band_px=self.side,
+                        joint_style=self.style,span_roi=self.span,
+                        darkness_pct=self.darkness if self.style != 'raw' else None,
                         orientation='vertical' if self.vertical else 'horizontal',
                         strength=self.gain,flow_steps=20)
         return dict(mode='ai-glue-v1',model_sha256=self.digest,device=self.device,
                     window_px=self.side,strength=self.gain,flow_steps=20)
 
-    def dimensions(self):
+    def dimensions(self, box=None):
         if not self.joint:
             return self.side, self.side
-        if not 8 <= self.side <= 1024 or not 2*self.side <= self.length <= 8192:
+        if self.style not in STYLES or not 1 <= self.darkness <= 95:
+            raise SynthesisError('接头形态或黑度无效。')
+        length = self.length
+        if self.span:
+            # Until a particular frame is loaded only the minimum span is known.
+            length = 2*self.side if box is None else (box[3]-box[1] if self.vertical else box[2]-box[0])
+        if not 8 <= self.side <= 1024 or not 2*self.side <= length <= 8192:
             raise SynthesisError('接头长度应至少为带宽的 2 倍，最长 8192 px。')
-        return (self.side, self.length) if self.vertical else (self.length, self.side)
+        return (self.side, length) if self.vertical else (length, self.side)
 
     def allowed(self,base,s):
         width, height = self.dimensions()
         boxes=[pixel_roi(base.size,r) for r in (s.rois or [s.roi])]
         valid=[i for i,(l,t,r,b) in enumerate(boxes) if r-l >= width and b-t >= height]
+        if self.span:
+            valid=[i for i in valid if (boxes[i][3]-boxes[i][1] if self.vertical
+                                        else boxes[i][2]-boxes[i][0]) <= 8192]
+            if not valid:
+                raise SynthesisError(f'请框选接头范围。长边沿指定方向需 {2*self.side}～8192 px，短边至少 {self.side} px。')
         if not valid:
             raise SynthesisError(f'生成窗口 {width} × {height} px 放不进范围，请缩小窗口、调整方向或扩大选区。')
         return boxes,valid
@@ -112,21 +130,26 @@ class GlueJob:
         rng=choice_stream(seed,'ai-glue')
         idx=rng.choice(valid)
         l,t,r,b=boxes[idx]
-        width, height = self.dimensions()
+        width, height = self.dimensions(boxes[idx])
+        length = height if self.vertical else width
         x,y = rng.randint(l,r-width),rng.randint(t,b-height)
         rect = (x,y,x+width,y+height)
         # The worker always generates a horizontal joint. Transpose once at placement.
-        size = [self.side, self.length] if self.joint else self.side
+        size = [self.side, length] if self.joint else self.side
         data = self.ask(json.dumps([seed,size]).encode())
         z = np.frombuffer(base64.b64decode(data['field']),dtype='<f4').reshape(self.side,-1)
-        if z.shape != (self.side, self.length if self.joint else self.side):
+        if z.shape != (self.side, length if self.joint else self.side):
             raise RuntimeError('GPU 返回的缺陷尺寸与请求不符。')
-        if self.joint and self.vertical:
-            z = z.T
         if not np.isfinite(z).all():
             raise RuntimeError('模型输出异常，请检查模型权重。')
         a=np.asarray(base.crop(rect))
-        factor=np.exp(-self.gain*z)
+        style = resolve_style(self.style, seed, s.seed)
+        if style == 'raw':
+            factor = np.exp(-self.gain*z)
+        else:
+            factor = transmission(z, seed, style, self.darkness, span=self.span)
+        if self.joint and self.vertical:
+            factor = factor.T
         result=np.rint(a*(factor if a.ndim==2 else factor[:,:,None])).clip(0,255).astype('uint8')
         changed=result!=a
         if changed.ndim==3:
@@ -143,4 +166,6 @@ class GlueJob:
                     allowed_roi_xyxy=list(boxes[idx]),allowed_rois_xyxy=boxes,selected_roi_index=idx,
                     changed_pixel_count=int(changed.sum()),peak_mib=data['peak_mib'],
                     mask_definition='255 = pixel changed after 8-bit quantization; 0 = unchanged')
+        if self.joint:
+            record.update(length_px=length, resolved_style=style)
         return output,mask,record

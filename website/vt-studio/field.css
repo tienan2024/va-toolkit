@@ -26,6 +26,7 @@
 .sample-intro h2,.section-intro h2,.download-inner h2{font-size:clamp(36px,3.66vw,58px);line-height:1.25;margin:18px 0 16px;letter-spacing:-.055em}
 .samples .sample-box{width:100%;background:#111518}
 .sample-box .sample-screen{--cut:77%;aspect-ratio:960/580}
+.sample-screen[data-view="compare"] #sample-first[data-style]::after{content:' · ' attr(data-style)}
 .sample-screen canvas{position:absolute;width:100%;height:100%;inset:0;pointer-events:none}
 .sample-box .sample-ctrl{flex-wrap:wrap;gap:.65rem}
 .sample-ctrl .slider{max-width:340px;min-width:180px;flex:1}

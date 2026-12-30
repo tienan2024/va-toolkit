@@ -162,6 +162,6 @@ screen.addEventListener('pointercancel',()=>{swipe=null;});
 import('./optics.js').then(({initOptics})=>initOptics(get('optics-widget'))).catch(()=>{});
 
 get('release-version').textContent=document.querySelector('.version').textContent.split(' · ')[0];
-import('./samples.js').then(({initSamples})=>initSamples()).catch(()=>{
+import('./samples.js?v=8.5.1').then(({initSamples})=>initSamples()).catch(()=>{
   document.querySelector('.sample-intro .sample-note').textContent='互动样本暂未加载。可拖动对比静态示例，或刷新页面重试。';
 });

@@ -1,4 +1,4 @@
-import {fields} from './fields.js';
+import {fields} from './fields.js?v=8.5.1';
 
 const WIDTH = 960, HEIGHT = 580;
 const byId = id => document.getElementById(id);
@@ -52,10 +52,10 @@ function material() {
   return c;
 }
 
-// The GPU generated these small grayscale fields on a uniform level of 150.
+// Precomputed using the desktop generator on a uniform level of 150.
 // The web demo uses a relative transmission factor. It does not run the network.
 function readField(kind,index) {
-  const w = kind==='joint' ? 192 : 64;
+  const w = kind==='joint' ? 384 : 64;
   const bytes=atob(fields[kind][index]);
   const c=sheet();
   c.canvas.width=w;
@@ -89,6 +89,7 @@ export function initSamples() {
     ctx.canvas.setAttribute('aria-label',fallback.alt);
     fallback.replaceWith(ctx.canvas);
   }
+  const styles=['连续整带','错位搭接','斜缝拼接','折带','两端浅贴'];
   let kind='joint', index=0, map, pending;
   function draw() {
     pending=null;
@@ -109,6 +110,7 @@ export function initSamples() {
   }
   function update() {
     map=readField(kind,index);
+    byId('sample-first').dataset.style=kind==='joint' ? styles[index] : '胶滴';
     byId('field-no').textContent='0'+(index+1)+' / 0'+fields[kind].length;
     for (const b of types) b.setAttribute('aria-pressed',String(b.dataset.field===kind));
     draw();

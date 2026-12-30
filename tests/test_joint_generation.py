@@ -13,6 +13,7 @@ from glue_ai import GlueJob
 from glue_contract import PACKAGE, model_kind
 import glue_library as library
 from training.samples import split
+from joint_render import SHAPES, resolve_style, transmission
 
 
 def write_example(folder, name, level, points, label='面层接头'):
@@ -40,7 +41,7 @@ def test_grouped_joint_split_and_bad_files(tmp_path):
 
 @pytest.mark.parametrize('vertical',[True,False])
 def test_joint_preserves_rgb_and_label(tmp_path,vertical):
-    job=GlueJob('unused','joint.safetensors',24,1.2,kind='joint',length=140,vertical=vertical)
+    job=GlueJob('unused','joint.safetensors',24,1.2,kind='joint',length=140,vertical=vertical,style='raw')
     job.device,job.digest='mock','test'
     def response(payload):
         seed,dims=json.loads(payload)
@@ -94,6 +95,14 @@ def test_legacy_and_dual_module_ui(tmp_path,monkeypatch):
     ai.direction.setCurrentIndex(1)
     job,s=ai.plan()
     assert job.vertical and s.class_name=='面层接头'
+    assert job.style == 'mixed' and job.darkness == 64 and not job.span
+    assert ai.gain.isHidden() and not ai.darkness.isHidden()
+    ai.span.setChecked(True)
+    assert not ai.length.isEnabled() and ai.plan()[0].span
+    ai.style_choice.setCurrentIndex(ai.style_choice.findData('raw'))
+    assert ai.darkness.isHidden() and not ai.gain.isHidden()
+    assert ai.span.isHidden() and ai.length.isEnabled() and not ai.plan()[0].span
+    ai.style_choice.setCurrentIndex(0)
     assert model_kind(job.weights.read_bytes())=='joint'
     dlg=glue_ui.Training(ai)
     assert dlg.kind=='joint'
@@ -112,3 +121,52 @@ def test_legacy_and_dual_module_ui(tmp_path,monkeypatch):
     assert library.active_module().name=='1.0.0'
     w.deleteLater()
     app.processEvents()
+
+
+def test_joint_style_schedule_and_darkness():
+    depth = np.zeros((48,512), np.float32)
+    for start in [0,1234,2147483647]:
+        styles = [resolve_style('mixed', start+i, start) for i in range(20)]
+        assert all(set(styles[i:i+5]) == set(SHAPES) for i in range(0,20,5))
+        assert all(a != b for a,b in zip(styles,styles[1:]))
+    masks = set()
+    for style in SHAPES:
+        t = transmission(depth, 1234, style, 64)
+        assert np.array_equal(t, transmission(depth, 1234, style, 64))
+        assert np.all((0 <= t) & (t <= 1))
+        assert np.median(t[t < .997]) < .55
+        assert np.all(transmission(depth, 1234, style, 80) <= t)
+        assert not np.array_equal(t, transmission(depth, 1235, style, 64))
+        masks.add((t < .997).tobytes())
+    assert len(masks) == len(SHAPES)
+
+
+@pytest.mark.parametrize('vertical',[True,False])
+def test_joint_span_and_mixed_batch(tmp_path,vertical):
+    job = GlueJob('unused','joint.safetensors',24,1.,kind='joint',vertical=vertical,span=True)
+    job.device,job.digest='mock','test'
+    def response(payload):
+        _, dims = json.loads(payload)
+        assert dims==[24,180 if vertical else 160]
+        return dict(field=base64.b64encode(np.zeros(dims, dtype='<f4')).decode(),peak_mib=1.)
+    job.ask=response
+    source=tmp_path/'ok.bmp'
+    frame=Image.new('RGB',(320,360),(190,133,200))
+    frame.save(source)
+    s=Settings(class_name='接头',rois=((0,0,.05,.05),(.5,.5,1,1)),samples_per_ok=5,seed=1234)
+    folder=Path(generate_batch([str(source)],None,s,str(tmp_path),generator=job)['run_dir'])
+    cfg = json.loads((folder/'ai-settings.json').read_text(encoding='utf8'))
+    assert cfg['span_roi'] and cfg['length_px'] is None and cfg['joint_style']=='mixed'
+    rows=[json.loads(x) for x in (folder/'manifest.jsonl').read_text(encoding='utf8').splitlines()]
+    assert {r['resolved_style'] for r in rows}==set(SHAPES)
+    for r in rows:
+        x,y,right,bottom=r['bbox_xyxy']
+        assert x>=160 and y>=180 and r['darkness_pct']==64
+        assert (y,bottom)==(180,360) if vertical else (x,right)==(160,320)
+        assert r['length_px']==(180 if vertical else 160)
+        assert Path(r['vt_xml']).stem == Path(r['image']).stem
+        assert ET.parse(folder/r['vt_xml']).findtext('.//flags')=='接头'
+        with Image.open(folder/r['image']) as dst, Image.open(folder/r['mask']) as mask:
+            assert np.array_equal(np.any(np.asarray(dst)!=np.asarray(frame),axis=2), np.asarray(mask)>0)
+    with pytest.raises(SynthesisError,match='范围'):
+        job.allowed(Image.new('L',(40,40)),s)

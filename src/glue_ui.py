@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QFileDialog,QFormLayo
 from engine import Settings
 import glue_library
 from glue_contract import model_kind
+from joint_render import DEFAULT_DARKNESS, STYLES, resolve_style, transmission
 from glue_manager import Manager
 from glue_ai import DEFAULT_PYTHON, LOCAL, INITIAL, WEIGHTS, GlueJob, worker_args
 from theme import theme_color,widget_theme
@@ -80,15 +81,30 @@ class GluePanel(QGroupBox):
         self.output_label.addItems(['接头', '面层接头'])
         self.direction = QComboBox()
         self.direction.addItems(['横向', '纵向'])
+        self.style_choice = QComboBox()
+        for code, title in STYLES.items():
+            self.style_choice.addItem(title, code)
+        self.darkness = spin(1,95,DEFAULT_DARKNESS)
+        self.darkness.setSuffix(' %')
+        self.darkness.setToolTip('接头主体相对底图的目标压暗比例，保留局部明暗变化。')
+        self.darkness.valueChanged.connect(host.invalidate_preview)
         self.length = spin(16,8192,512)
+        self.span = QCheckBox('铺满选区')
+        self.span.toggled.connect(self.length.setDisabled)
+        self.span.toggled.connect(host.invalidate_preview)
+        self.length_row = QWidget()
+        lengths = row(self.length,self.span)
+        lengths.setContentsMargins(0,0,0,0)
+        self.length_row.setLayout(lengths)
         self.band = spin(8,1024,48)
         for w in (self.length, self.band):
             w.setSuffix(' px')
             w.valueChanged.connect(host.invalidate_preview)
         for w in (self.direction, self.output_label):
             w.currentIndexChanged.connect(host.invalidate_preview)
-        for name, w in [('输出类别', self.output_label), ('延伸方向', self.direction),
-                        ('接头长度', self.length), ('接头带宽', self.band)]:
+        for name, w in [('输出类别', self.output_label), ('接头形态', self.style_choice),
+                        ('接头黑度', self.darkness), ('延伸方向', self.direction),
+                        ('接头长度', self.length_row), ('最大带宽', self.band)]:
             layout.addRow(name,w)
         self.side=spin(8,1024,128)
         self.side.setSuffix(' px')
@@ -104,6 +120,7 @@ class GluePanel(QGroupBox):
         self.monitor=host.button('训练与监看',self.open_monitor)
         layout.addRow(row(host.button('框选范围',host.begin_ok_roi),self.monitor))
         self.python=paths().value('python',DEFAULT_PYTHON)
+        self.style_choice.currentIndexChanged.connect(self.update_controls)
         self.kind.currentIndexChanged.connect(self.switch_kind)
         self.previous_kind = None
         self.refresh_module()
@@ -133,15 +150,30 @@ class GluePanel(QGroupBox):
         for path in self.extra_models[kind]:
             self.models.addItem(path.parent.name if path.stem == kind else path.stem, str(path))
         self.models.setCurrentIndex(max(0,self.models.findData(self.selected.get(kind,''))))
-        for w in (self.output_label, self.direction, self.length, self.band):
-            self.form.setRowVisible(w, joint)
-        self.form.setRowVisible(self.side, not joint)
-        self.tip.setText('长度至少为带宽的两倍。框选可出现接头的材料范围。' if joint
-                         else '窗口包含周围底纹，每张生成一处胶滴。')
+        self.update_controls()
         default = LOCAL/'joint-initial' if joint else INITIAL
         self.run_dir = Path(paths().value(self.key('run'),str(default)))
         if not self.run_dir.is_dir():
             self.run_dir = default
+        self.model_changed()
+
+    def update_controls(self, *_):
+        joint = self.kind.currentData() == 'joint'
+        structured = joint and self.style_choice.currentData() != 'raw'
+        for widget in (self.output_label, self.style_choice, self.direction, self.length_row, self.band):
+            self.form.setRowVisible(widget, joint)
+        self.span.setVisible(structured)
+        if not structured:
+            self.span.setChecked(False)
+        self.form.setRowVisible(self.side, not joint)
+        self.form.setRowVisible(self.gain, not structured)
+        self.form.setRowVisible(self.darkness, structured)
+        if not joint:
+            self.tip.setText('窗口包含周围底纹，每张生成一处胶滴。')
+        elif structured:
+            self.tip.setText('黑度越高，接头越深。铺满选区时自动确定长度。')
+        else:
+            self.tip.setText('直接使用模型输出，保留原始的边缘和明暗。')
         self.model_changed()
 
     def refresh_module(self):
@@ -193,9 +225,12 @@ class GluePanel(QGroupBox):
             output_suffix=h.output_suffix.text(),export_vt_xml=h.vt_xml_check.isChecked())
         s.validate()
         kind = self.kind.currentData()
+        style = self.style_choice.currentData() if kind == 'joint' else 'raw'
         job = GlueJob(self.python,self.models.currentData(),
-                      self.band.value() if kind == 'joint' else self.side.value(),self.gain.value(),
-                      kind=kind, length=self.length.value(), vertical=self.direction.currentIndex()==1)
+                      self.band.value() if kind == 'joint' else self.side.value(),
+                      self.gain.value() if style == 'raw' else 1.,
+                      kind=kind, length=self.length.value(), vertical=self.direction.currentIndex()==1,
+                      style=style, darkness=self.darkness.value(), span=self.span.isChecked())
         job.dimensions()
         return job,s
 
@@ -576,26 +611,38 @@ class Training(QDialog):
         packed = unpack(frame['maps'][self.variant.currentIndex()])
         depth = packed/130-.7 if self.kind == 'joint' else packed/255
         vertical = self.kind == 'joint' and self.panel.direction.currentIndex() == 1
+        host = self.panel.host
+        base = host.ok_canvas.image
+        style = self.panel.style_choice.currentData() if self.kind == 'joint' else 'raw'
+        if style == 'raw':
+            factor = np.exp(-depth*self.panel.gain.value())
+        else:
+            # Snapshots contain quantized GPU fields. Show the chosen tape treatment
+            # with a fixed variant seed across checkpoints, separate from placement.
+            seed = self.panel.seed.value() + self.variant.currentIndex()
+            actual = resolve_style(style, seed, self.panel.seed.value())
+            factor = transmission(depth.astype(np.float32), seed, actual,
+                                  self.panel.darkness.value(), span=self.panel.span.isChecked())
         if vertical:
-            depth = depth.T
-        h=self.panel.host
-        base=h.ok_canvas.image
+            factor = factor.T
         if base is None:
-            a=np.full(depth.shape,190,dtype=np.uint8)
+            a=np.full(factor.shape,190,dtype=np.uint8)
             self.desc.setText('未导入 OK 图，使用灰色底板。实拍图仅供对照。')
         else:
-            l,t,r,b=h.roi
+            l,t,r,b=host.roi
             x=int((l+r)*base.width/2)
             y=int((t+b)*base.height/2)
             w = h = self.panel.side.value()
             if self.kind == 'joint':
                 w,h = self.panel.length.value(),self.panel.band.value()
+                if self.panel.span.isChecked():
+                    w = max(1,round((b-t)*base.height if vertical else (r-l)*base.width))
                 if vertical:
                     w,h = h,w
             w,h = min(w,base.width),min(h,base.height)
             x=max(0,min(base.width-w,x-w//2))
             y=max(0,min(base.height-h,y-h//2))
-            a=np.asarray(base.crop((x,y,x+w,y+h)).convert('L').resize(depth.shape[::-1]))
+            a=np.asarray(base.crop((x,y,x+w,y+h)).convert('L').resize(factor.shape[::-1]))
             self.desc.setText('当前 OK 首个范围中心的灰度预览。实拍图仅供对照。')
         display(self.tiles[1],a)
-        display(self.tiles[2],np.rint(a*np.exp(-depth*self.panel.gain.value())).clip(0,255))
+        display(self.tiles[2],np.rint(a*factor).clip(0,255))
